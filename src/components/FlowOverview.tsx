@@ -17,9 +17,11 @@ import {
   PRODUCTION_STATUS_LABELS,
   ProductionStatus,
   VARIANT_LABELS,
+  dispatchGroupKey,
   formatNum,
   getLinkedPartners,
   isDispatchOnlySheet,
+  parseDispatchMeta,
   type ActiveModal,
   type NavView,
   type ProductionSheet,
@@ -74,6 +76,15 @@ interface FlowRow {
   variantType?: ItemVariantType;
   partnerSkus?: string[];
   sellerSkuCode?: string;
+  groupItems?: Array<{ id: string; label: string; qty: number }>;
+  dispatchMeta?: {
+    totalText?: string;
+    taxText?: string;
+    eWayBillNo?: string;
+    packages?: string;
+    supplierName?: string;
+    poDate?: string;
+  };
 }
 
 const STAGE_META: Record<
@@ -357,21 +368,36 @@ export const FlowOverview: React.FC<Props> = ({
       });
     }
 
+    // Group dispatch-only sheets by PO/Bill number + party so multi-item bills appear as one card
+    const dispatchGroups = new Map<string, ProductionSheet[]>();
+    const regularSheets: ProductionSheet[] = [];
+
     for (const s of productionSheets) {
-      const isDispatchOnly = isDispatchOnlySheet(s);
+      if (isDispatchOnlySheet(s)) {
+        const key = dispatchGroupKey(s.poNumber, s.partyName);
+        const existing = dispatchGroups.get(key) || [];
+        existing.push(s);
+        dispatchGroups.set(key, existing);
+      } else {
+        regularSheets.push(s);
+      }
+    }
+
+    // Add regular PO sheets
+    for (const s of regularSheets) {
       const pct =
-        !isDispatchOnly && s.requiredTotal > 0
+        s.requiredTotal > 0
           ? Math.min(100, Math.round((s.dispatchedTotal / s.requiredTotal) * 100))
           : null;
-      const isDone = !isDispatchOnly && (s.status === 'completed' || (s.requiredTotal > 0 && s.pendingBalance <= 0));
-      const hasExtra = !isDispatchOnly && s.extraTotal > 0;
+      const isDone = s.status === 'completed' || (s.requiredTotal > 0 && s.pendingBalance <= 0);
+      const hasExtra = s.extraTotal > 0;
       const articleLabel = (s.articleName || '').trim();
       const partyLabel = (s.partyName || '').trim() || 'Unassigned Party';
       const titleCode = articleLabel ? `${articleLabel} · ${s.color}` : s.color;
       rows.push({
         key: `sheet:${s.id}`,
-        stage: isDispatchOnly ? 'dispatches' : 'sheets',
-        stageLabel: isDispatchOnly ? 'Dispatches' : 'PO Size Sheets',
+        stage: 'sheets',
+        stageLabel: 'PO Size Sheets',
         entityType: 'sheet',
         entityId: s.id,
         sku: titleCode,
@@ -380,25 +406,91 @@ export const FlowOverview: React.FC<Props> = ({
           ? `PO ${s.poNumber.trim().replace(/^po[\s#-]+/i, '')}`
           : s.poNumber.trim(),
         secondary: `${s.entryCount} ${s.entryCount === 1 ? 'bill' : 'bills'}`,
-        totalQty: isDispatchOnly ? s.dispatchedTotal : s.requiredTotal,
+        totalQty: s.requiredTotal,
         doneQty: s.dispatchedTotal,
-        leftQty: isDispatchOnly ? 0 : s.pendingBalance,
+        leftQty: s.pendingBalance,
         unit: 'PRS',
         progressPct: pct,
-        statusLabel: isDispatchOnly
-          ? 'Dispatched'
-          : hasExtra
-            ? `Extra -${formatNum(s.extraTotal)}`
-            : isDone
-              ? 'Completed'
-              : 'Active',
-        statusTone: isDispatchOnly ? 'blue' : hasExtra ? 'red' : isDone ? 'nominal' : 'blue',
+        statusLabel: hasExtra
+          ? `Extra -${formatNum(s.extraTotal)}`
+          : isDone
+            ? 'Completed'
+            : 'Active',
+        statusTone: hasExtra ? 'red' : isDone ? 'nominal' : 'blue',
         isAlert: hasExtra,
         isOverdue: false,
-        isDone: isDispatchOnly || isDone,
-        isActive: !isDispatchOnly && !isDone,
+        isDone,
+        isActive: !isDone,
         dateStr: '',
         sortQty: s.dispatchedTotal,
+      });
+    }
+
+    // Add grouped dispatch-only sheets
+    for (const [groupKey, group] of dispatchGroups) {
+      const first = group[0];
+      const totalDispatched = Math.round(group.reduce((sum, s) => sum + s.dispatchedTotal, 0) * 100) / 100;
+      const totalEntries = group.reduce((sum, s) => sum + s.entryCount, 0);
+      const partyLabel = (first.partyName || '').trim() || 'Unassigned Party';
+      const titleCode =
+        group.length === 1
+          ? (first.articleName || '').trim()
+            ? `${(first.articleName || '').trim()} · ${first.color}`
+            : first.color
+          : Array.from(
+              new Set(
+                group.map((s) => (s.articleName || '').trim() || s.color).filter(Boolean),
+              ),
+            ).join(' · ');
+      const groupItems = group.map((s) => {
+        const art = (s.articleName || '').trim();
+        return {
+          id: s.id,
+          label: art ? `${art} · ${s.color}` : s.color,
+          qty: s.dispatchedTotal,
+        };
+      });
+      const dispatchMeta: NonNullable<FlowRow['dispatchMeta']> = {};
+      for (const s of group) {
+        const m = parseDispatchMeta(s.notes || '');
+        if (!dispatchMeta.totalText && m.totalText) dispatchMeta.totalText = m.totalText;
+        if (!dispatchMeta.taxText && m.taxText) dispatchMeta.taxText = m.taxText;
+        if (!dispatchMeta.eWayBillNo && m.eWayBillNo) dispatchMeta.eWayBillNo = m.eWayBillNo;
+        if (!dispatchMeta.packages && m.packages) dispatchMeta.packages = m.packages;
+        if (!dispatchMeta.supplierName && m.supplierName) dispatchMeta.supplierName = m.supplierName;
+        if (!dispatchMeta.poDate && m.poDate) dispatchMeta.poDate = m.poDate;
+      }
+      const secondaryLabel =
+        group.length > 1
+          ? `${group.length} items`
+          : `${totalEntries} ${totalEntries === 1 ? 'bill' : 'bills'}`;
+      rows.push({
+        key: `group:${groupKey}`,
+        stage: 'dispatches',
+        stageLabel: 'Dispatches',
+        entityType: 'sheet',
+        entityId: first.id,
+        sku: titleCode,
+        name: partyLabel,
+        refCode: /^(\d|po[\s#-])/i.test(first.poNumber.trim())
+          ? `PO ${first.poNumber.trim().replace(/^po[\s#-]+/i, '')}`
+          : first.poNumber.trim(),
+        secondary: secondaryLabel,
+        totalQty: totalDispatched,
+        doneQty: totalDispatched,
+        leftQty: 0,
+        unit: 'PRS',
+        progressPct: null,
+        statusLabel: 'Dispatched',
+        statusTone: 'blue',
+        isAlert: false,
+        isOverdue: false,
+        isDone: true,
+        isActive: false,
+        dateStr: '',
+        sortQty: totalDispatched,
+        groupItems,
+        dispatchMeta,
       });
     }
 
@@ -895,7 +987,14 @@ export const FlowOverview: React.FC<Props> = ({
                         <span className="text-xs text-slate-500 truncate">{meta.subtitle}</span>
                       </div>
                       <span className="font-mono text-xs font-semibold text-slate-500 tabular-nums shrink-0">
-                        {items.length} {items.length === 1 ? 'SKU' : 'SKUs'}
+                        {items.length}{' '}
+                        {stage === 'dispatches'
+                          ? items.length === 1
+                            ? 'bill'
+                            : 'bills'
+                          : items.length === 1
+                            ? 'SKU'
+                            : 'SKUs'}
                       </span>
                     </div>
 
@@ -1090,16 +1189,64 @@ const FlowCard: React.FC<CardProps> = ({ row, selected, onSelect }) => {
           </>
         ) : row.stage === 'dispatches' ? (
           <>
-            <div className="col-span-2 min-w-0">
+            <div className={row.dispatchMeta?.totalText ? 'min-w-0' : 'col-span-2 min-w-0'}>
               <div className="text-[10px] text-slate-400">Dispatched Qty</div>
               <div className="font-mono font-bold text-indigo-700 tabular-nums truncate">
                 {formatNum(row.doneQty)} {row.unit}
               </div>
             </div>
+            {row.dispatchMeta?.totalText && (
+              <div className="min-w-0">
+                <div className="text-[10px] text-slate-400">Total</div>
+                <div className="font-mono font-bold text-slate-900 tabular-nums truncate">
+                  {row.dispatchMeta.totalText}
+                </div>
+              </div>
+            )}
             <div className="text-right min-w-0">
-              <div className="text-[10px] text-slate-400">Type</div>
-              <div className="text-indigo-700 font-medium truncate">Bill</div>
+              <div className="text-[10px] text-slate-400">
+                {row.dispatchMeta?.taxText ? 'GST' : 'Type'}
+              </div>
+              <div className="font-mono text-indigo-700 font-medium tabular-nums truncate">
+                {row.dispatchMeta?.taxText || 'Bill'}
+              </div>
             </div>
+            {(row.dispatchMeta?.eWayBillNo ||
+              row.dispatchMeta?.packages ||
+              row.dispatchMeta?.supplierName ||
+              row.dispatchMeta?.poDate) && (
+              <div className="col-span-3 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] text-slate-500 pt-1 border-t border-slate-100">
+                {row.dispatchMeta.eWayBillNo && (
+                  <span className="font-mono">
+                    e-Way: <strong className="text-slate-700">{row.dispatchMeta.eWayBillNo}</strong>
+                  </span>
+                )}
+                {row.dispatchMeta.packages && (
+                  <span className="text-slate-700 font-medium">{row.dispatchMeta.packages}</span>
+                )}
+                {row.dispatchMeta.poDate && (
+                  <span className="font-mono">PO: {row.dispatchMeta.poDate}</span>
+                )}
+                {row.dispatchMeta.supplierName && (
+                  <span className="truncate">{row.dispatchMeta.supplierName}</span>
+                )}
+              </div>
+            )}
+            {row.groupItems && row.groupItems.length > 1 && (
+              <div className="col-span-3 pt-1.5 mt-0.5 border-t border-slate-100 space-y-0.5">
+                {row.groupItems.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-2 text-[10px] text-slate-600"
+                  >
+                    <span className="truncate">{item.label}</span>
+                    <span className="font-mono font-medium text-slate-800 tabular-nums shrink-0">
+                      {formatNum(item.qty)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </>
         ) : row.stage === 'pos' || row.stage === 'sheets' ? (
           <>

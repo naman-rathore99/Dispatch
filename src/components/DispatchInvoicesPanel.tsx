@@ -34,6 +34,12 @@ interface BillLineRow {
   entry: ProductionSheetEntry;
   meta: ReturnType<typeof parseDispatchMeta>;
   sheetMeta: ReturnType<typeof parseDispatchMeta>;
+  computedAmount: number;
+}
+
+function parseNumericCurrency(text: string): number {
+  const m = text.replace(/,/g, '').match(/(\d+(?:\.\d+)?)/);
+  return m ? Number(m[1]) : 0;
 }
 
 interface GroupedDispatchBill {
@@ -48,6 +54,7 @@ interface GroupedDispatchBill {
   packages: string;
   totalText: string;
   taxText: string;
+  computedSubtotal: number;
   totalQty: number;
   lines: BillLineRow[];
 }
@@ -126,6 +133,7 @@ export const DispatchInvoicesPanel: React.FC<Props> = ({
             packages: meta.packages || sheetMeta.packages,
             totalText: sheetMeta.totalText || meta.totalText,
             taxText: sheetMeta.taxText || meta.taxText,
+            computedSubtotal: 0,
             totalQty: 0,
             lines: [],
           };
@@ -138,8 +146,13 @@ export const DispatchInvoicesPanel: React.FC<Props> = ({
           if (!bill.taxText) bill.taxText = sheetMeta.taxText || meta.taxText;
           if (!bill.poDate) bill.poDate = meta.poDate || sheetMeta.poDate;
         }
+        const rawAmt = meta.amountText ? parseNumericCurrency(meta.amountText) : 0;
+        const rateNum = meta.rateText ? parseNumericCurrency(meta.rateText) : 0;
+        const computedAmount =
+          rawAmt > 0 ? rawAmt : rateNum > 0 ? roundQty(rateNum * entry.rowTotal) : 0;
+        bill.computedSubtotal = roundQty(bill.computedSubtotal + computedAmount);
         bill.totalQty = roundQty(bill.totalQty + entry.rowTotal);
-        bill.lines.push({ sheet, entry, meta, sheetMeta });
+        bill.lines.push({ sheet, entry, meta, sheetMeta, computedAmount });
       }
     }
     return Array.from(map.values()).sort((a, b) =>
@@ -248,9 +261,7 @@ export const DispatchInvoicesPanel: React.FC<Props> = ({
       ) : (
         <div className="space-y-3">
           {filteredBills.map((bill) => {
-            const hasFocusLine =
-              initialSheetId && bill.lines.some((l) => l.sheet.id === initialSheetId);
-            const isCollapsed = hasFocusLine ? false : Boolean(collapsed[bill.billKey]);
+            const isCollapsed = Boolean(collapsed[bill.billKey]);
 
             return (
               <div
@@ -262,7 +273,10 @@ export const DispatchInvoicesPanel: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() =>
-                      setCollapsed((prev) => ({ ...prev, [bill.billKey]: !prev[bill.billKey] }))
+                      setCollapsed((prev) => ({
+                        ...prev,
+                        [bill.billKey]: !isCollapsed,
+                      }))
                     }
                     className="flex items-start gap-2.5 text-left min-w-0 flex-1 cursor-pointer"
                   >
@@ -306,10 +320,12 @@ export const DispatchInvoicesPanel: React.FC<Props> = ({
                       <div className="font-mono text-sm font-bold text-indigo-700 tabular-nums">
                         {formatNum(bill.totalQty)} PRS
                       </div>
-                      {bill.totalText && (
+                      {(bill.totalText || bill.taxText || bill.computedSubtotal > 0) && (
                         <div className="font-mono text-[11px] font-semibold text-slate-800">
-                          {bill.totalText}
-                          {bill.taxText ? ` (incl. ${bill.taxText})` : ''}
+                          {bill.totalText
+                            ? `Total: ${bill.totalText}`
+                            : `Subtotal: ₹${formatNum(bill.computedSubtotal)}`}
+                          {bill.taxText ? ` · GST: ${bill.taxText}` : ''}
                         </div>
                       )}
                     </div>
@@ -343,7 +359,7 @@ export const DispatchInvoicesPanel: React.FC<Props> = ({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {bill.lines.map(({ sheet, entry, meta }) => {
+                        {bill.lines.map(({ sheet, entry, meta, computedAmount }) => {
                           const sizePairs = sheet.sizes
                             .map((sz) => ({ sz, qty: entry.qtyBySize[sz] || 0 }))
                             .filter((x) => x.qty > 0);
@@ -388,12 +404,37 @@ export const DispatchInvoicesPanel: React.FC<Props> = ({
                                 {meta.rateText || '—'}
                               </td>
                               <td className="px-4 py-2.5 text-right font-mono font-semibold text-slate-800 whitespace-nowrap">
-                                {meta.amountText || '—'}
+                                {meta.amountText ||
+                                  (computedAmount > 0 ? `₹${formatNum(computedAmount)}` : '—')}
                               </td>
                             </tr>
                           );
                         })}
                       </tbody>
+                      <tfoot className="bg-slate-50 border-t border-slate-200 text-xs">
+                        <tr>
+                          <td colSpan={3} className="px-4 py-2 font-semibold text-slate-700">
+                            {bill.lines.length} {bill.lines.length === 1 ? 'line item' : 'line items'}
+                            {bill.taxText ? (
+                              <span className="ml-2 font-mono font-normal text-slate-600">
+                                · GST: <strong className="text-slate-900">{bill.taxText}</strong>
+                              </span>
+                            ) : null}
+                          </td>
+                          <td className="px-3 py-2 text-right font-mono font-bold text-indigo-700 tabular-nums whitespace-nowrap">
+                            {formatNum(bill.totalQty)}
+                          </td>
+                          <td className="px-3 py-2 text-right text-[11px] text-slate-500 whitespace-nowrap">
+                            {bill.totalText ? 'Total' : bill.computedSubtotal > 0 ? 'Subtotal' : ''}
+                          </td>
+                          <td className="px-4 py-2 text-right font-mono font-bold text-slate-900 tabular-nums whitespace-nowrap">
+                            {bill.totalText ||
+                              (bill.computedSubtotal > 0
+                                ? `₹${formatNum(bill.computedSubtotal)}`
+                                : '—')}
+                          </td>
+                        </tr>
+                      </tfoot>
                     </table>
                   </div>
                 )}

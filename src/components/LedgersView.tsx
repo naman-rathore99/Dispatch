@@ -9,6 +9,7 @@ import {
   PRODUCTION_STATUS_LABELS,
   ProductionStatus,
   VARIANT_LABELS,
+  dispatchGroupKey,
   formatNum,
   getLinkedPartners,
   isDispatchOnlySheet,
@@ -52,6 +53,13 @@ export const PurchaseOrdersLedger: React.FC<LedgerProps> = ({
     () => productionSheets.filter((s) => isDispatchOnlySheet(s)),
     [productionSheets],
   );
+  const dispatchBillCount = useMemo(() => {
+    const keys = new Set<string>();
+    for (const s of dispatchSheets) {
+      keys.add(dispatchGroupKey(s.poNumber, s.partyName));
+    }
+    return keys.size;
+  }, [dispatchSheets]);
   const poSizeSheets = useMemo(
     () => productionSheets.filter((s) => !isDispatchOnlySheet(s)),
     [productionSheets],
@@ -179,7 +187,7 @@ export const PurchaseOrdersLedger: React.FC<LedgerProps> = ({
           >
             Dispatches{' '}
             <span className="font-mono text-slate-400 ml-1 tabular-nums">
-              {dispatchSheets.length}
+              {dispatchBillCount}
             </span>
           </button>
           <button

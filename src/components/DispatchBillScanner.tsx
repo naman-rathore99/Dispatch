@@ -120,12 +120,22 @@ function fileToDataUrl(file: File): Promise<string> {
   });
 }
 
-function buildEntryNotes(invoice: ScannedInvoice, item: ReviewLineItem): string {
+function buildEntryNotes(
+  invoice: ScannedInvoice,
+  item: ReviewLineItem,
+  effectiveQty: number,
+): string {
   const parts: string[] = [];
   if (invoice.eWayBillNo) parts.push(`e-Way: ${invoice.eWayBillNo}`);
   if (invoice.packages) parts.push(invoice.packages);
   if (item.rate > 0) parts.push(`Rate ₹${formatNum(item.rate)}/${item.unit || 'PRS'}`);
-  if (item.amount > 0) parts.push(`Amt ₹${formatNum(item.amount)}`);
+  const effectiveAmount =
+    item.amount > 0
+      ? item.amount
+      : item.rate > 0 && effectiveQty > 0
+        ? roundQty(item.rate * effectiveQty)
+        : 0;
+  if (effectiveAmount > 0) parts.push(`Amt ₹${formatNum(effectiveAmount)}`);
   if (item.hsnCode) parts.push(`HSN ${item.hsnCode}`);
   if (invoice.poDate) parts.push(`PO Date: ${invoice.poDate}`);
   if (invoice.supplierName) parts.push(invoice.supplierName);
@@ -135,13 +145,19 @@ function buildEntryNotes(invoice: ScannedInvoice, item: ReviewLineItem): string 
   return clampStr(parts.join(' · '), VALIDATION_BOUNDS.ENTRY_NOTES_MAX);
 }
 
-function buildSheetNotes(invoice: ScannedInvoice): string {
+function buildSheetNotes(invoice: ScannedInvoice, computedSubtotal: number): string {
   const parts: string[] = [];
   if (invoice.invoiceNo) parts.push(`Bill ${invoice.invoiceNo}`);
   if (invoice.eWayBillNo) parts.push(`e-Way: ${invoice.eWayBillNo}`);
   if (invoice.packages) parts.push(invoice.packages);
   if (invoice.taxAmount > 0) parts.push(`GST ₹${formatNum(invoice.taxAmount)}`);
-  if (invoice.grandTotal > 0) parts.push(`Total ₹${formatNum(invoice.grandTotal)}`);
+  const effectiveTotal =
+    invoice.grandTotal > 0
+      ? invoice.grandTotal
+      : computedSubtotal > 0
+        ? roundQty(computedSubtotal + Math.max(0, invoice.taxAmount || 0))
+        : 0;
+  if (effectiveTotal > 0) parts.push(`Total ₹${formatNum(effectiveTotal)}`);
   if (invoice.poDate) parts.push(`PO Date: ${invoice.poDate}`);
   if (invoice.supplierName) parts.push(invoice.supplierName);
   return clampStr(parts.join(' · '), VALIDATION_BOUNDS.NOTES_MAX);
@@ -316,6 +332,17 @@ export const DispatchBillScanner: React.FC<Props> = ({
     setError(null);
     setSaving(true);
     try {
+      const computedSubtotal = roundQty(
+        chosen.reduce((sum, item) => {
+          const validQty = item.sizeDraft
+            .filter((s) => s.size.trim() && Number(s.qty) > 0)
+            .reduce((acc, s) => acc + Number(s.qty), 0);
+          const qty = validQty > 0 ? validQty : item.qty;
+          const lineAmt = item.amount > 0 ? item.amount : item.rate > 0 ? qty * item.rate : 0;
+          return sum + lineAmt;
+        }, 0),
+      );
+      const sheetNotes = buildSheetNotes(invoice, computedSubtotal);
       let firstSheetId: string | undefined;
       let savedCount = 0;
 
@@ -338,7 +365,10 @@ export const DispatchBillScanner: React.FC<Props> = ({
           continue;
         }
 
-        const notes = buildEntryNotes(invoice, item);
+        const effectiveQty = roundQty(
+          Object.values(qtyBySize).reduce((sum, q) => sum + q, 0),
+        );
+        const notes = buildEntryNotes(invoice, item, effectiveQty);
         const existingSheet =
           item.targetSheetId !== 'new'
             ? productionSheets.find((s) => s.id === item.targetSheetId)
@@ -368,7 +398,7 @@ export const DispatchBillScanner: React.FC<Props> = ({
             sizes: sizeLabels,
             requiredBySize,
             sourceFile: fileName || 'invoice-scan',
-            notes: buildSheetNotes(invoice),
+            notes: sheetNotes,
             entries: [
               {
                 srNo: 1,

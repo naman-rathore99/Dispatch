@@ -437,6 +437,21 @@ export function isDispatchOnlySheet(sheet: Pick<ProductionSheet, 'requiredTotal'
   return Number(sheet.requiredTotal || 0) <= 0;
 }
 
+/**
+ * Canonical grouping key for standalone dispatch bills so PO/Bill variations
+ * like "PO 001", "PO-001", "PO#001", and "001" always merge into one bill.
+ */
+export function dispatchGroupKey(poNumber: string, partyName?: string): string {
+  const normPo = (poNumber || '')
+    .trim()
+    .toUpperCase()
+    .replace(/^PO[\s#\-_:]*/i, '')
+    .replace(/[\s#\-_:]+/g, '');
+  const normParty =
+    (partyName || '').trim().toUpperCase().replace(/\s+/g, ' ') || 'UNASSIGNED PARTY';
+  return `${normPo}|${normParty}`;
+}
+
 export interface ParsedDispatchMeta {
   eWayBillNo: string;
   packages: string;
@@ -470,16 +485,16 @@ export function parseDispatchMeta(notes: string): ParsedDispatchMeta {
       empty.eWayBillNo = p.replace(/^e-?way(\s*bill)?\s*:\s*/i, '').trim();
     } else if (/pkts|packets|ctns|cartons|boxes|bags/i.test(p)) {
       empty.packages = p;
-    } else if (/^rate\s+/i.test(p)) {
-      empty.rateText = p.replace(/^rate\s+/i, '').trim();
-    } else if (/^amt\s+/i.test(p)) {
-      empty.amountText = p.replace(/^amt\s+/i, '').trim();
-    } else if (/^(gst|tax)\s+/i.test(p)) {
-      empty.taxText = p.replace(/^(gst|tax)\s+/i, '').trim();
-    } else if (/^total\s+/i.test(p)) {
-      empty.totalText = p.replace(/^total\s+/i, '').trim();
-    } else if (/^hsn\s+/i.test(p)) {
-      empty.hsnCode = p.replace(/^hsn\s+/i, '').trim();
+    } else if (/^rate[\s:=]+/i.test(p)) {
+      empty.rateText = p.replace(/^rate[\s:=]+/i, '').trim();
+    } else if (/^(amt|amount)[\s:=]+/i.test(p)) {
+      empty.amountText = p.replace(/^(amt|amount)[\s:=]+/i, '').trim();
+    } else if (/^(gst|tax)[\s:=]+/i.test(p)) {
+      empty.taxText = p.replace(/^(gst|tax)[\s:=]+/i, '').trim();
+    } else if (/^(grand\s*)?total[\s:=]+/i.test(p)) {
+      empty.totalText = p.replace(/^(grand\s*)?total[\s:=]+/i, '').trim();
+    } else if (/^hsn[\s:=]+/i.test(p)) {
+      empty.hsnCode = p.replace(/^hsn[\s:=]+/i, '').trim();
     } else if (/^po\s*date\s*:/i.test(p)) {
       empty.poDate = p.replace(/^po\s*date\s*:\s*/i, '').trim();
     } else if (/^bill\s+/i.test(p)) {
