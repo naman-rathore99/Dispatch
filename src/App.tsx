@@ -653,6 +653,7 @@ export default function App() {
           open={shareModalOpen}
           uid={user.uid}
           data={data}
+          productionSheets={productionSheets}
           onClose={() => setShareModalOpen(false)}
           onPreviewShare={(id) => {
             setShareModalOpen(false);

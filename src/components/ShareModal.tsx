@@ -18,12 +18,13 @@ import {
   subscribeOwnerShareLinks,
   type SharedSnapshotDoc,
 } from '../lib/shareService';
-import type { WorkspaceData } from '../types/ledger';
+import type { ProductionSheet, WorkspaceData } from '../types/ledger';
 
 interface Props {
   open: boolean;
   uid: string;
   data: WorkspaceData;
+  productionSheets?: ProductionSheet[];
   onClose: () => void;
   onPreviewShare: (shareId: string) => void;
   onToast: (msg: string) => void;
@@ -33,6 +34,7 @@ export const ShareModal: React.FC<Props> = ({
   open,
   uid,
   data,
+  productionSheets = [],
   onClose,
   onPreviewShare,
   onToast,
@@ -92,12 +94,16 @@ export const ShareModal: React.FC<Props> = ({
     setError(null);
     setCreating(true);
     try {
-      const { shareId } = await createShareLink(data, {
-        title: title.trim() || 'Operations View',
-        includeFactory,
-        includeOnline,
-        includeProduction,
-      });
+      const { shareId } = await createShareLink(
+        data,
+        {
+          title: title.trim() || 'Operations View',
+          includeFactory,
+          includeOnline,
+          includeProduction,
+        },
+        productionSheets,
+      );
       setTitle('Operations View');
       await handleCopy(shareId);
     } catch (err) {
@@ -111,7 +117,7 @@ export const ShareModal: React.FC<Props> = ({
     setBusyId(share.id);
     setError(null);
     try {
-      await refreshShareLink(share, data);
+      await refreshShareLink(share, data, productionSheets);
       onToast(`Synced latest data to "${share.title}".`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to refresh link.');

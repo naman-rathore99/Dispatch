@@ -75,6 +75,7 @@ export const SharedViewer: React.FC<Props> = ({ shareId, onExitToApp, isPreview 
   }, [shareId]);
 
   const data = docData?.snapshot ?? EMPTY_DATA;
+  const productionSheets = docData?.snapshot.productionSheets ?? [];
   const snapshot = useMemo(() => buildReplaySnapshot(data, selectedDate), [data, selectedDate]);
 
   const navItems = useMemo(() => {
@@ -98,7 +99,8 @@ export const SharedViewer: React.FC<Props> = ({ shareId, onExitToApp, isPreview 
   const hasAnyData =
     data.items.length > 0 ||
     data.purchaseOrders.length > 0 ||
-    data.productionRuns.length > 0;
+    data.productionRuns.length > 0 ||
+    productionSheets.length > 0;
 
   const handleQuickExport = (kind: 'xlsx' | 'pdf') => {
     const scope =
@@ -290,6 +292,7 @@ export const SharedViewer: React.FC<Props> = ({ shareId, onExitToApp, isPreview 
             {activeView === 'stage' ? (
               <FlowOverview
                 snapshot={snapshot}
+                productionSheets={productionSheets}
                 selectedDate={selectedDate}
                 onSelectDate={setSelectedDate}
                 selectedEntity={selectedEntity}
@@ -310,6 +313,7 @@ export const SharedViewer: React.FC<Props> = ({ shareId, onExitToApp, isPreview 
             ) : activeView === 'pos' ? (
               <PurchaseOrdersLedger
                 data={data}
+                productionSheets={productionSheets}
                 onSelectEntity={setSelectedEntity}
                 onToast={showToast}
                 readOnly

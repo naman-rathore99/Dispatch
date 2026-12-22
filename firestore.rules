@@ -193,12 +193,13 @@ service cloud.firestore {
         && isNonNegNum(data.eventCount, 2000)
         && data.snapshot is map
         && data.snapshot.keys().hasAll(['items', 'purchaseOrders', 'dispatches', 'productionRuns', 'timelineEvents'])
-        && data.snapshot.keys().hasOnly(['items', 'purchaseOrders', 'dispatches', 'productionRuns', 'timelineEvents'])
-        && isValidSharedList(data.snapshot.items, 300)
+        && data.snapshot.keys().hasOnly(['items', 'purchaseOrders', 'dispatches', 'productionRuns', 'timelineEvents', 'productionSheets'])
+        && isValidSharedList(data.snapshot.items, 1000)
         && isValidSharedList(data.snapshot.purchaseOrders, 300)
         && isValidSharedList(data.snapshot.dispatches, 600)
         && isValidSharedList(data.snapshot.productionRuns, 300)
         && isValidSharedList(data.snapshot.timelineEvents, 600)
+        && (!('productionSheets' in data.snapshot) || isValidSharedList(data.snapshot.productionSheets, 300))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }

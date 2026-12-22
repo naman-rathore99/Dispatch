@@ -23,6 +23,7 @@ import {
   type DispatchLog,
   type InventoryItem,
   type ProductionRun,
+  type ProductionSheet,
   type PurchaseOrder,
   type TimelineEvent,
   type WorkspaceData,
@@ -46,7 +47,7 @@ export interface SharedSnapshotDoc {
   itemCount: number;
   poCount: number;
   eventCount: number;
-  snapshot: WorkspaceData;
+  snapshot: WorkspaceData & { productionSheets?: ProductionSheet[] };
   createdAt?: Timestamp;
   updatedAt?: Timestamp;
 }
@@ -83,7 +84,8 @@ export function buildShareUrl(shareId: string): string {
 export function serializeWorkspaceSnapshot(
   data: WorkspaceData,
   opts: Pick<ShareOptions, 'includeFactory' | 'includeOnline' | 'includeProduction'>,
-): WorkspaceData {
+  productionSheets: ProductionSheet[] = [],
+): WorkspaceData & { productionSheets: ProductionSheet[] } {
   const factoryItemIds = new Set(
     data.items.filter((i) => i.category !== ItemCategory.ONLINE_ITEM).map((i) => i.id),
   );
@@ -96,7 +98,7 @@ export function serializeWorkspaceSnapshot(
       if (i.category === ItemCategory.ONLINE_ITEM) return opts.includeOnline;
       return opts.includeFactory;
     })
-    .slice(0, 300)
+    .slice(0, 1000)
     .map((i) => ({
       id: i.id,
       ownerId: '',
@@ -214,7 +216,37 @@ export function serializeWorkspaceSnapshot(
       actorName: ev.actorName,
     }));
 
-  return { items, purchaseOrders, dispatches, productionRuns, timelineEvents };
+  const serializedSheets: ProductionSheet[] = (opts.includeFactory ? productionSheets : [])
+    .slice(0, 300)
+    .map((s) => ({
+      id: s.id,
+      ownerId: '',
+      poNumber: s.poNumber,
+      articleName: s.articleName ?? '',
+      color: s.color,
+      partyName: s.partyName,
+      sizes: s.sizes,
+      requiredBySize: s.requiredBySize,
+      sentBySize: s.sentBySize,
+      requiredTotal: s.requiredTotal,
+      dispatchedTotal: s.dispatchedTotal,
+      netBalance: s.netBalance,
+      pendingBalance: s.pendingBalance,
+      extraTotal: s.extraTotal,
+      entryCount: s.entryCount,
+      status: s.status,
+      notes: s.notes,
+      sourceFile: s.sourceFile,
+    }));
+
+  return {
+    items,
+    purchaseOrders,
+    dispatches,
+    productionRuns,
+    timelineEvents,
+    productionSheets: serializedSheets,
+  };
 }
 
 function assertSnapshotFits(snapshot: WorkspaceData) {
@@ -229,12 +261,13 @@ function assertSnapshotFits(snapshot: WorkspaceData) {
 export async function createShareLink(
   data: WorkspaceData,
   opts: ShareOptions,
+  productionSheets: ProductionSheet[] = [],
 ): Promise<{ shareId: string; url: string }> {
   const user = auth.currentUser;
   if (!user) throw new Error('Please sign in first.');
   const shareId = generateShareToken();
   const title = clampStr(opts.title || 'Operations View', 100);
-  const snapshot = serializeWorkspaceSnapshot(data, opts);
+  const snapshot = serializeWorkspaceSnapshot(data, opts, productionSheets);
   assertSnapshotFits(snapshot);
 
   try {
@@ -261,12 +294,17 @@ export async function createShareLink(
 export async function refreshShareLink(
   share: SharedSnapshotDoc,
   data: WorkspaceData,
+  productionSheets: ProductionSheet[] = [],
 ): Promise<void> {
-  const snapshot = serializeWorkspaceSnapshot(data, {
-    includeFactory: share.includeFactory,
-    includeOnline: share.includeOnline,
-    includeProduction: share.includeProduction,
-  });
+  const snapshot = serializeWorkspaceSnapshot(
+    data,
+    {
+      includeFactory: share.includeFactory,
+      includeOnline: share.includeOnline,
+      includeProduction: share.includeProduction,
+    },
+    productionSheets,
+  );
   assertSnapshotFits(snapshot);
 
   try {
@@ -358,6 +396,9 @@ export async function fetchSharedSnapshot(shareId: string): Promise<SharedSnapsh
           : [],
         timelineEvents: Array.isArray(raw.snapshot?.timelineEvents)
           ? raw.snapshot.timelineEvents
+          : [],
+        productionSheets: Array.isArray(raw.snapshot?.productionSheets)
+          ? raw.snapshot.productionSheets
           : [],
       },
     };
