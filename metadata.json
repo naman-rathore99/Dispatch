@@ -1,0 +1,6 @@
+{
+  "name": "FlowLedger",
+  "description": "Unified 3D operations stage and What/Why/How timeline ledger for tracking purchase orders, dated dispatches, inventory levels, and production runs with Excel and PDF exports.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

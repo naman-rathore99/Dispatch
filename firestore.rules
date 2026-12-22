@@ -1,0 +1,424 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isDateStr(val) {
+      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isBoundedStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isNonNegNum(val, maxVal) {
+      return val is number && val >= 0 && val <= maxVal;
+    }
+
+    function isPosNum(val, maxVal) {
+      return val is number && val > 0 && val <= maxVal;
+    }
+
+    function isOwnerDoc(uid) {
+      return isSignedIn() && uid == request.auth.uid;
+    }
+
+    function isValidSharedList(val, maxItems) {
+      return val is list && val.size() <= maxItems && (val.size() == 0 || val[0] is map);
+    }
+
+    // Entity validation blueprints (shared constraints with firebase-blueprint.json)
+    function isValidUser(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'role', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && isBoundedStr(data.displayName, 1, 80)
+        && data.role == 'owner'
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidItem(data) {
+      return data.keys().hasAll(['ownerId', 'sku', 'name', 'category', 'location', 'unit', 'onHandQty', 'reservedQty', 'reorderLevel', 'createdAt', 'updatedAt', 'updatedBy'])
+        && data.keys().hasOnly(['ownerId', 'sku', 'name', 'category', 'location', 'unit', 'onHandQty', 'reservedQty', 'reorderLevel', 'variantType', 'sharedStockGroup', 'sellerSkuCode', 'skuSellerCode', 'createdAt', 'updatedAt', 'updatedBy'])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isBoundedStr(data.sku, 1, 40)
+        && isBoundedStr(data.name, 1, 100)
+        && data.category in ['raw_material', 'wip', 'finished_good', 'online_item']
+        && isBoundedStr(data.location, 1, 60)
+        && isBoundedStr(data.unit, 1, 20)
+        && isNonNegNum(data.onHandQty, 100000000)
+        && isNonNegNum(data.reservedQty, 100000000)
+        && isNonNegNum(data.reorderLevel, 100000000)
+        && (!('variantType' in data) || data.variantType in ['', 'roadster', 'based'])
+        && (!('sharedStockGroup' in data) || isBoundedStr(data.sharedStockGroup, 0, 60))
+        && (!('sellerSkuCode' in data) || isBoundedStr(data.sellerSkuCode, 0, 60))
+        && (!('skuSellerCode' in data) || isBoundedStr(data.skuSellerCode, 0, 60))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && isBoundedStr(data.updatedBy, 1, 80);
+    }
+
+    function isValidPurchaseOrder(data) {
+      return data.keys().hasAll(['ownerId', 'poNumber', 'partyName', 'itemId', 'sku', 'itemName', 'unit', 'orderedQty', 'dispatchedQty', 'remainingQty', 'status', 'orderDate', 'dueDate', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'poNumber', 'partyName', 'itemId', 'sku', 'itemName', 'unit', 'orderedQty', 'dispatchedQty', 'remainingQty', 'status', 'orderDate', 'dueDate', 'notes', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isBoundedStr(data.poNumber, 1, 40)
+        && isBoundedStr(data.partyName, 1, 100)
+        && isValidId(data.itemId)
+        && isBoundedStr(data.sku, 1, 40)
+        && isBoundedStr(data.itemName, 1, 100)
+        && isBoundedStr(data.unit, 1, 20)
+        && isPosNum(data.orderedQty, 100000000)
+        && isNonNegNum(data.dispatchedQty, 100000000)
+        && isNonNegNum(data.remainingQty, 100000000)
+        && math.abs((data.dispatchedQty + data.remainingQty) - data.orderedQty) < 0.001
+        && data.status in ['open', 'partial', 'fulfilled', 'cancelled']
+        && isDateStr(data.orderDate)
+        && isDateStr(data.dueDate)
+        && isBoundedStr(data.notes, 0, 400)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDispatch(data) {
+      return data.keys().hasAll(['ownerId', 'poId', 'poNumber', 'itemId', 'sku', 'itemName', 'unit', 'dispatchDate', 'qtyDispatched', 'sourceLocation', 'referenceNo', 'reasonCode', 'notes', 'loggedBy', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'poId', 'poNumber', 'itemId', 'sku', 'itemName', 'unit', 'dispatchDate', 'qtyDispatched', 'sourceLocation', 'referenceNo', 'reasonCode', 'notes', 'loggedBy', 'createdAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.poId)
+        && isBoundedStr(data.poNumber, 1, 40)
+        && isValidId(data.itemId)
+        && isBoundedStr(data.sku, 1, 40)
+        && isBoundedStr(data.itemName, 1, 100)
+        && isBoundedStr(data.unit, 1, 20)
+        && isDateStr(data.dispatchDate)
+        && isPosNum(data.qtyDispatched, 100000000)
+        && isBoundedStr(data.sourceLocation, 1, 60)
+        && isBoundedStr(data.referenceNo, 0, 60)
+        && isBoundedStr(data.reasonCode, 1, 60)
+        && isBoundedStr(data.notes, 0, 400)
+        && isBoundedStr(data.loggedBy, 1, 80)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidProductionRun(data) {
+      return data.keys().hasAll(['ownerId', 'batchCode', 'itemId', 'sku', 'itemName', 'unit', 'lineName', 'targetQty', 'producedQty', 'scrapQty', 'postedToStockQty', 'status', 'startDate', 'targetDate', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'batchCode', 'itemId', 'sku', 'itemName', 'unit', 'lineName', 'targetQty', 'producedQty', 'scrapQty', 'postedToStockQty', 'status', 'startDate', 'targetDate', 'notes', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isBoundedStr(data.batchCode, 1, 40)
+        && isValidId(data.itemId)
+        && isBoundedStr(data.sku, 1, 40)
+        && isBoundedStr(data.itemName, 1, 100)
+        && isBoundedStr(data.unit, 1, 20)
+        && isBoundedStr(data.lineName, 1, 60)
+        && isPosNum(data.targetQty, 100000000)
+        && isNonNegNum(data.producedQty, 100000000)
+        && isNonNegNum(data.scrapQty, 100000000)
+        && isNonNegNum(data.postedToStockQty, 100000000)
+        && data.postedToStockQty <= data.producedQty
+        && data.status in ['planned', 'in_progress', 'completed', 'on_hold']
+        && isDateStr(data.startDate)
+        && isDateStr(data.targetDate)
+        && isBoundedStr(data.notes, 0, 400)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTimelineEvent(data) {
+      return data.keys().hasAll(['ownerId', 'eventDate', 'eventType', 'entityType', 'entityId', 'referenceCode', 'itemId', 'qtyDelta', 'balanceAfter', 'unit', 'what', 'why', 'how', 'linkedFromId', 'linkedToId', 'actorName', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'eventDate', 'eventType', 'entityType', 'entityId', 'referenceCode', 'itemId', 'qtyDelta', 'balanceAfter', 'unit', 'what', 'why', 'how', 'linkedFromId', 'linkedToId', 'actorName', 'createdAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isDateStr(data.eventDate)
+        && data.eventType in ['po_created', 'dispatch', 'production_start', 'production_output', 'stock_adjust', 'item_created']
+        && data.entityType in ['item', 'po', 'dispatch', 'production']
+        && isValidId(data.entityId)
+        && isBoundedStr(data.referenceCode, 1, 40)
+        && isBoundedStr(data.itemId, 0, 128)
+        && data.qtyDelta is number && data.qtyDelta >= -100000000 && data.qtyDelta <= 100000000
+        && data.balanceAfter is number && data.balanceAfter >= 0 && data.balanceAfter <= 100000000
+        && isBoundedStr(data.unit, 1, 20)
+        && isBoundedStr(data.what, 1, 220)
+        && isBoundedStr(data.why, 1, 260)
+        && isBoundedStr(data.how, 1, 260)
+        && isBoundedStr(data.linkedFromId, 0, 128)
+        && isBoundedStr(data.linkedToId, 0, 128)
+        && isBoundedStr(data.actorName, 1, 80)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSharedSnapshot(data) {
+      return data.keys().hasAll(['ownerId', 'title', 'active', 'includeFactory', 'includeOnline', 'includeProduction', 'itemCount', 'poCount', 'eventCount', 'snapshot', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'title', 'active', 'includeFactory', 'includeOnline', 'includeProduction', 'itemCount', 'poCount', 'eventCount', 'snapshot', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isBoundedStr(data.title, 1, 100)
+        && data.active is bool
+        && data.includeFactory is bool
+        && data.includeOnline is bool
+        && data.includeProduction is bool
+        && isNonNegNum(data.itemCount, 1000)
+        && isNonNegNum(data.poCount, 1000)
+        && isNonNegNum(data.eventCount, 2000)
+        && data.snapshot is map
+        && data.snapshot.keys().hasAll(['items', 'purchaseOrders', 'dispatches', 'productionRuns', 'timelineEvents'])
+        && data.snapshot.keys().hasOnly(['items', 'purchaseOrders', 'dispatches', 'productionRuns', 'timelineEvents'])
+        && isValidSharedList(data.snapshot.items, 300)
+        && isValidSharedList(data.snapshot.purchaseOrders, 300)
+        && isValidSharedList(data.snapshot.dispatches, 600)
+        && isValidSharedList(data.snapshot.productionRuns, 300)
+        && isValidSharedList(data.snapshot.timelineEvents, 600)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProductionSheet(data) {
+      return data.keys().hasAll(['ownerId', 'poNumber', 'color', 'partyName', 'sizes', 'requiredBySize', 'sentBySize', 'requiredTotal', 'dispatchedTotal', 'netBalance', 'pendingBalance', 'extraTotal', 'entryCount', 'status', 'notes', 'sourceFile', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'poNumber', 'articleName', 'color', 'partyName', 'sizes', 'requiredBySize', 'sentBySize', 'requiredTotal', 'dispatchedTotal', 'netBalance', 'pendingBalance', 'extraTotal', 'entryCount', 'status', 'notes', 'sourceFile', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isBoundedStr(data.poNumber, 1, 40)
+        && (!('articleName' in data) || isBoundedStr(data.articleName, 0, 100))
+        && isBoundedStr(data.color, 1, 60)
+        && isBoundedStr(data.partyName, 0, 100)
+        && data.sizes is list && data.sizes.size() >= 1 && data.sizes.size() <= 30
+        && isBoundedStr(data.sizes[0], 1, 16)
+        && data.requiredBySize is map && data.requiredBySize.size() >= 1 && data.requiredBySize.size() <= 30
+        && data.sentBySize is map && data.sentBySize.size() <= 30
+        && isNonNegNum(data.requiredTotal, 100000000)
+        && isNonNegNum(data.dispatchedTotal, 100000000)
+        && data.netBalance is number && data.netBalance >= -100000000 && data.netBalance <= 100000000
+        && isNonNegNum(data.pendingBalance, 100000000)
+        && isNonNegNum(data.extraTotal, 100000000)
+        && isNonNegNum(data.entryCount, 5000)
+        && data.status in ['active', 'completed']
+        && isBoundedStr(data.notes, 0, 400)
+        && isBoundedStr(data.sourceFile, 0, 120)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidProductionSheetEntry(data, sheetId) {
+      return data.keys().hasAll(['ownerId', 'sheetId', 'srNo', 'billNo', 'dispatchDate', 'qtyBySize', 'rowTotal', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'sheetId', 'srNo', 'billNo', 'dispatchDate', 'qtyBySize', 'rowTotal', 'notes', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.sheetId)
+        && data.sheetId == sheetId
+        && isNonNegNum(data.srNo, 10000)
+        && isBoundedStr(data.billNo, 1, 40)
+        && isDateStr(data.dispatchDate)
+        && data.qtyBySize is map && data.qtyBySize.size() <= 30
+        && isNonNegNum(data.rowTotal, 100000000)
+        && isBoundedStr(data.notes, 0, 300)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Users: isolated strictly to self
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && userId == request.auth.uid;
+      allow list: if false;
+      allow create: if isVerified() && isValidId(userId) && isValidUser(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(userId) && isValidUser(incoming(), userId)
+        && existing().uid == request.auth.uid
+        && incoming().uid == existing().uid
+        && incoming().role == existing().role
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // Inventory Items
+    match /items/{itemId} {
+      allow get: if isValidId(itemId) && isOwnerDoc(existing().ownerId);
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(itemId) && isValidItem(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(itemId) && isValidItem(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Stock adjustment / dispatch / production post
+          incoming().diff(existing()).affectedKeys().hasOnly(['onHandQty', 'reservedQty', 'updatedAt', 'updatedBy']) ||
+          // Action: Metadata update (including variant type, seller code & shared stock link)
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'location', 'unit', 'reorderLevel', 'variantType', 'sharedStockGroup', 'sellerSkuCode', 'updatedAt', 'updatedBy'])
+        );
+      allow delete: if isVerified() && isValidId(itemId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Purchase Orders
+    match /purchaseOrders/{poId} {
+      allow get: if isValidId(poId) && isOwnerDoc(existing().ownerId);
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(poId) && isValidPurchaseOrder(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/items/$(incoming().itemId))
+        && getAfter(/databases/$(database)/documents/items/$(incoming().itemId)).data.ownerId == request.auth.uid;
+      allow update: if isVerified() && isValidId(poId) && isValidPurchaseOrder(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().status in ['open', 'partial']
+        && (
+          // Action: Log dispatch updating cumulative gone/left/status
+          incoming().diff(existing()).affectedKeys().hasOnly(['dispatchedQty', 'remainingQty', 'status', 'updatedAt']) ||
+          // Action: Update schedule or notes / cancel
+          incoming().diff(existing()).affectedKeys().hasOnly(['partyName', 'dueDate', 'notes', 'status', 'updatedAt'])
+        );
+      allow delete: if isVerified() && isValidId(poId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Dispatch Logs (append-only)
+    match /dispatches/{dispatchId} {
+      allow get: if isValidId(dispatchId) && isOwnerDoc(existing().ownerId);
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(dispatchId) && isValidDispatch(incoming())
+        && incoming().createdAt == request.time
+        && existsAfter(/databases/$(database)/documents/purchaseOrders/$(incoming().poId))
+        && getAfter(/databases/$(database)/documents/purchaseOrders/$(incoming().poId)).data.ownerId == request.auth.uid
+        && existsAfter(/databases/$(database)/documents/items/$(incoming().itemId))
+        && getAfter(/databases/$(database)/documents/items/$(incoming().itemId)).data.ownerId == request.auth.uid;
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(dispatchId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Production Runs
+    match /productionRuns/{runId} {
+      allow get: if isValidId(runId) && isOwnerDoc(existing().ownerId);
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(runId) && isValidProductionRun(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/items/$(incoming().itemId))
+        && getAfter(/databases/$(database)/documents/items/$(incoming().itemId)).data.ownerId == request.auth.uid;
+      allow update: if isVerified() && isValidId(runId) && isValidProductionRun(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existing().status in ['planned', 'in_progress', 'on_hold']
+        && (
+          // Action: Post production output & scrap
+          incoming().diff(existing()).affectedKeys().hasOnly(['producedQty', 'scrapQty', 'postedToStockQty', 'status', 'updatedAt']) ||
+          // Action: Update schedule / line / notes
+          incoming().diff(existing()).affectedKeys().hasOnly(['lineName', 'targetDate', 'notes', 'status', 'updatedAt'])
+        );
+      allow delete: if isVerified() && isValidId(runId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Timeline Events (immutable What/Why/How audit spine)
+    match /timelineEvents/{eventId} {
+      allow get: if isValidId(eventId) && isOwnerDoc(existing().ownerId);
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(eventId) && isValidTimelineEvent(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(eventId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Shared Read-Only Snapshots (unguessable token get-only; owner-only list & write)
+    match /sharedSnapshots/{shareId} {
+      allow get: if isValidId(shareId) && resource != null && (existing().active == true || isOwnerDoc(existing().ownerId));
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(shareId) && shareId.size() >= 24 && isValidSharedSnapshot(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(shareId) && isValidSharedSnapshot(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Toggle active / revoke or rename
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'active', 'updatedAt']) ||
+          // Action: Refresh snapshot payload & section toggles
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'active', 'includeFactory', 'includeOnline', 'includeProduction', 'itemCount', 'poCount', 'eventCount', 'snapshot', 'updatedAt'])
+        );
+      allow delete: if isVerified() && isValidId(shareId) && existing().ownerId == request.auth.uid;
+    }
+
+    // Production Sheets (PO & Color Size-Matrix)
+    match /productionSheets/{sheetId} {
+      allow get: if isValidId(sheetId) && isOwnerDoc(existing().ownerId);
+      allow list: if isSignedIn() && existing().ownerId == request.auth.uid;
+      allow create: if isVerified() && isValidId(sheetId) && isValidProductionSheet(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(sheetId) && isValidProductionSheet(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Sync cumulative sent totals & balance after entry add/edit/delete
+          incoming().diff(existing()).affectedKeys().hasOnly(['sentBySize', 'dispatchedTotal', 'netBalance', 'pendingBalance', 'extraTotal', 'entryCount', 'status', 'updatedAt']) ||
+          // Action: Update sheet header, sizes, required qty, or notes
+          incoming().diff(existing()).affectedKeys().hasOnly(['poNumber', 'articleName', 'color', 'partyName', 'sizes', 'requiredBySize', 'requiredTotal', 'netBalance', 'pendingBalance', 'extraTotal', 'notes', 'status', 'sourceFile', 'updatedAt'])
+        );
+      allow delete: if isVerified() && isValidId(sheetId) && existing().ownerId == request.auth.uid;
+
+      match /entries/{entryId} {
+        allow get: if isValidId(sheetId) && isValidId(entryId) && isOwnerDoc(existing().ownerId);
+        allow list: if isSignedIn() && isValidId(sheetId) && existing().ownerId == request.auth.uid;
+        allow create: if isVerified() && isValidId(sheetId) && isValidId(entryId)
+          && isValidProductionSheetEntry(incoming(), sheetId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/productionSheets/$(sheetId))
+          && getAfter(/databases/$(database)/documents/productionSheets/$(sheetId)).data.ownerId == request.auth.uid;
+        allow update: if isVerified() && isValidId(sheetId) && isValidId(entryId)
+          && isValidProductionSheetEntry(incoming(), sheetId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().sheetId == existing().sheetId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && existsAfter(/databases/$(database)/documents/productionSheets/$(sheetId))
+          && getAfter(/databases/$(database)/documents/productionSheets/$(sheetId)).data.ownerId == request.auth.uid
+          && incoming().diff(existing()).affectedKeys().hasOnly(['srNo', 'billNo', 'dispatchDate', 'qtyBySize', 'rowTotal', 'notes', 'updatedAt']);
+        allow delete: if isVerified() && isValidId(sheetId) && isValidId(entryId)
+          && existing().ownerId == request.auth.uid;
+      }
+    }
+  }
+}

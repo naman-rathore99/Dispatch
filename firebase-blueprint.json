@@ -1,0 +1,240 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Minimal authenticated workspace profile record isolated from public reads.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "role": { "type": "string", "enum": ["owner", "operator"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "InventoryItem": {
+      "title": "InventoryItem",
+      "description": "SKU stock record across raw material, WIP, and finished goods locations.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "category": { "type": "string", "enum": ["raw_material", "wip", "finished_good", "online_item"] },
+        "location": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "onHandQty": { "type": "number" },
+        "reservedQty": { "type": "number" },
+        "reorderLevel": { "type": "number" },
+        "variantType": { "type": "string", "enum": ["", "roadster", "based"] },
+        "sharedStockGroup": { "type": "string", "maxLength": 60 },
+        "sellerSkuCode": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 80 }
+      },
+      "required": ["ownerId", "sku", "name", "category", "location", "unit", "onHandQty", "reservedQty", "reorderLevel", "createdAt", "updatedAt", "updatedBy"]
+    },
+    "PurchaseOrder": {
+      "title": "PurchaseOrder",
+      "description": "Purchase order header tracking ordered quantity, cumulative dispatched quantity, and remaining balance.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "poNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "partyName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "itemId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "itemName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "orderedQty": { "type": "number" },
+        "dispatchedQty": { "type": "number" },
+        "remainingQty": { "type": "number" },
+        "status": { "type": "string", "enum": ["open", "partial", "fulfilled", "cancelled"] },
+        "orderDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "dueDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "poNumber", "partyName", "itemId", "sku", "itemName", "unit", "orderedQty", "dispatchedQty", "remainingQty", "status", "orderDate", "dueDate", "notes", "createdAt", "updatedAt"]
+    },
+    "DispatchLog": {
+      "title": "DispatchLog",
+      "description": "Immutable dated shipment record linked to a Purchase Order and inventory item.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "poId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "poNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "itemId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "itemName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "dispatchDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "qtyDispatched": { "type": "number" },
+        "sourceLocation": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "referenceNo": { "type": "string", "maxLength": 60 },
+        "reasonCode": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "loggedBy": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "poId", "poNumber", "itemId", "sku", "itemName", "unit", "dispatchDate", "qtyDispatched", "sourceLocation", "referenceNo", "reasonCode", "notes", "loggedBy", "createdAt"]
+    },
+    "ProductionRun": {
+      "title": "ProductionRun",
+      "description": "Production batch tracking target, produced output, scrap, and inventory posting.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "batchCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "itemId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sku": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "itemName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "lineName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "targetQty": { "type": "number" },
+        "producedQty": { "type": "number" },
+        "scrapQty": { "type": "number" },
+        "postedToStockQty": { "type": "number" },
+        "status": { "type": "string", "enum": ["planned", "in_progress", "completed", "on_hold"] },
+        "startDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "targetDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "batchCode", "itemId", "sku", "itemName", "unit", "lineName", "targetQty", "producedQty", "scrapQty", "postedToStockQty", "status", "startDate", "targetDate", "notes", "createdAt", "updatedAt"]
+    },
+    "TimelineEvent": {
+      "title": "TimelineEvent",
+      "description": "Immutable chronological What/Why/How event powering the timeline view and 3D date replay.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "eventDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "eventType": { "type": "string", "enum": ["po_created", "dispatch", "production_start", "production_output", "stock_adjust", "item_created"] },
+        "entityType": { "type": "string", "enum": ["item", "po", "dispatch", "production"] },
+        "entityId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "referenceCode": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "itemId": { "type": "string", "maxLength": 128 },
+        "qtyDelta": { "type": "number" },
+        "balanceAfter": { "type": "number" },
+        "unit": { "type": "string", "minLength": 1, "maxLength": 20 },
+        "what": { "type": "string", "minLength": 1, "maxLength": 220 },
+        "why": { "type": "string", "minLength": 1, "maxLength": 260 },
+        "how": { "type": "string", "minLength": 1, "maxLength": 260 },
+        "linkedFromId": { "type": "string", "maxLength": 128 },
+        "linkedToId": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "eventDate", "eventType", "entityType", "entityId", "referenceCode", "itemId", "qtyDelta", "balanceAfter", "unit", "what", "why", "how", "linkedFromId", "linkedToId", "actorName", "createdAt"]
+    },
+    "SharedSnapshot": {
+      "title": "SharedSnapshot",
+      "description": "Capability-token-gated read-only operations snapshot for external view-only sharing.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "active": { "type": "boolean" },
+        "includeFactory": { "type": "boolean" },
+        "includeOnline": { "type": "boolean" },
+        "includeProduction": { "type": "boolean" },
+        "itemCount": { "type": "number" },
+        "poCount": { "type": "number" },
+        "eventCount": { "type": "number" },
+        "snapshot": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "title", "active", "includeFactory", "includeOnline", "includeProduction", "itemCount", "poCount", "eventCount", "snapshot", "createdAt", "updatedAt"]
+    },
+    "ProductionSheet": {
+      "title": "ProductionSheet",
+      "description": "PO & Color size-matrix production/dispatch tracking sheet with required quantities, cumulative sent totals, balance, pending only, and extra sent.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "poNumber": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "articleName": { "type": "string", "maxLength": 100 },
+        "color": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "partyName": { "type": "string", "maxLength": 100 },
+        "sizes": { "type": "array" },
+        "requiredBySize": { "type": "object" },
+        "sentBySize": { "type": "object" },
+        "requiredTotal": { "type": "number" },
+        "dispatchedTotal": { "type": "number" },
+        "netBalance": { "type": "number" },
+        "pendingBalance": { "type": "number" },
+        "extraTotal": { "type": "number" },
+        "entryCount": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "completed"] },
+        "notes": { "type": "string", "maxLength": 400 },
+        "sourceFile": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "poNumber", "color", "partyName", "sizes", "requiredBySize", "sentBySize", "requiredTotal", "dispatchedTotal", "netBalance", "pendingBalance", "extraTotal", "entryCount", "status", "notes", "sourceFile", "createdAt", "updatedAt"]
+    },
+    "ProductionSheetEntry": {
+      "title": "ProductionSheetEntry",
+      "description": "Single dated bill/dispatch row inside a PO & Color size-matrix production sheet.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sheetId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "srNo": { "type": "number" },
+        "billNo": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "dispatchDate": { "type": "string", "minLength": 10, "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "qtyBySize": { "type": "object" },
+        "rowTotal": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "sheetId", "srNo", "billNo", "dispatchDate", "qtyBySize", "rowTotal", "notes", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private authenticated user profile scoped to userId."
+    },
+    "/items/{itemId}": {
+      "schema": { "$ref": "#/entities/InventoryItem" },
+      "description": "Owner-scoped inventory items across raw material, WIP, and finished goods."
+    },
+    "/purchaseOrders/{poId}": {
+      "schema": { "$ref": "#/entities/PurchaseOrder" },
+      "description": "Owner-scoped purchase orders with dispatched and remaining quantities."
+    },
+    "/dispatches/{dispatchId}": {
+      "schema": { "$ref": "#/entities/DispatchLog" },
+      "description": "Owner-scoped immutable dated dispatch logs linked to POs."
+    },
+    "/productionRuns/{runId}": {
+      "schema": { "$ref": "#/entities/ProductionRun" },
+      "description": "Owner-scoped production batches."
+    },
+    "/timelineEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/TimelineEvent" },
+      "description": "Owner-scoped immutable What/Why/How chronological event spine."
+    },
+    "/sharedSnapshots/{shareId}": {
+      "schema": { "$ref": "#/entities/SharedSnapshot" },
+      "description": "Token-gated read-only view snapshots; list and writes restricted strictly to owner."
+    },
+    "/productionSheets/{sheetId}": {
+      "schema": { "$ref": "#/entities/ProductionSheet" },
+      "description": "Owner-scoped PO & Color size-matrix production/dispatch tracking sheets."
+    },
+    "/productionSheets/{sheetId}/entries/{entryId}": {
+      "schema": { "$ref": "#/entities/ProductionSheetEntry" },
+      "description": "Owner-scoped dated bill/dispatch rows belonging to a production sheet."
+    }
+  }
+}
