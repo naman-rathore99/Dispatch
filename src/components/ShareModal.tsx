@@ -312,7 +312,7 @@ export const ShareModal: React.FC<Props> = ({
                             </span>
                           </div>
                           <div className="text-[11px] text-slate-500 mt-0.5 font-mono tabular-nums">
-                            {lk.poCount} POs · {lk.itemCount} SKUs · {lk.eventCount} events · Synced {formatUpdated(lk)}
+                            {lk.poCount} POs · {lk.snapshot?.productionSheets?.length ?? 0} sheets · {lk.itemCount} SKUs · {lk.eventCount} events · Synced {formatUpdated(lk)}
                           </div>
                           <div className="text-[11px] text-slate-500 mt-0.5">
                             Includes: {scopeParts.join(' · ')}
