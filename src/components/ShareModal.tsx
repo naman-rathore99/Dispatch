@@ -18,7 +18,7 @@ import {
   subscribeOwnerShareLinks,
   type SharedSnapshotDoc,
 } from '../lib/shareService';
-import type { ProductionSheet, WorkspaceData } from '../types/ledger';
+import { ItemCategory, type ProductionSheet, type WorkspaceData } from '../types/ledger';
 
 interface Props {
   open: boolean;
@@ -248,9 +248,21 @@ export const ShareModal: React.FC<Props> = ({
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-3 pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
               <span className="text-[11px] text-slate-500">
-                Owner emails and internal IDs are excluded from shared links.
+                Ready to share:{' '}
+                <strong className="text-slate-700 font-mono">
+                  {includeFactory ? productionSheets.length : 0}
+                </strong>{' '}
+                sheets ·{' '}
+                <strong className="text-slate-700 font-mono">
+                  {
+                    data.items.filter((i) =>
+                      i.category === ItemCategory.ONLINE_ITEM ? includeOnline : includeFactory,
+                    ).length
+                  }
+                </strong>{' '}
+                SKUs
               </span>
               <button
                 type="submit"

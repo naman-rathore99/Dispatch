@@ -52,6 +52,7 @@ export const SharedViewer: React.FC<Props> = ({ shareId, onExitToApp, isPreview 
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [selectedEntity, setSelectedEntity] = useState<SelectedEntity | null>(null);
+  const [focusSheetId, setFocusSheetId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   const showToast = (msg: string) => {
@@ -297,6 +298,10 @@ export const SharedViewer: React.FC<Props> = ({ shareId, onExitToApp, isPreview 
                 onSelectDate={setSelectedDate}
                 selectedEntity={selectedEntity}
                 onSelectEntity={setSelectedEntity}
+                onOpenProductionSheet={(sheetId) => {
+                  setFocusSheetId(sheetId);
+                  setActiveView('pos');
+                }}
                 hasAnyData={hasAnyData}
                 readOnly
               />
@@ -316,6 +321,7 @@ export const SharedViewer: React.FC<Props> = ({ shareId, onExitToApp, isPreview 
                 productionSheets={productionSheets}
                 onSelectEntity={setSelectedEntity}
                 onToast={showToast}
+                initialSheetId={focusSheetId}
                 readOnly
               />
             ) : activeView === 'inventory' ? (
