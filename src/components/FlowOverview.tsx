@@ -19,17 +19,23 @@ import {
   VARIANT_LABELS,
   formatNum,
   getLinkedPartners,
+  isDispatchOnlySheet,
   type ActiveModal,
+  type NavView,
+  type ProductionSheet,
   type SelectedEntity,
 } from '../types/ledger';
 import type { ReplaySnapshot } from '../lib/replayEngine';
 
 interface Props {
   snapshot: ReplaySnapshot;
+  productionSheets?: ProductionSheet[];
   selectedDate: string | null;
   onSelectDate: (date: string | null) => void;
   selectedEntity: SelectedEntity | null;
   onSelectEntity: (entity: SelectedEntity | null) => void;
+  onOpenProductionSheet?: (sheetId: string) => void;
+  onNavigate?: (view: NavView) => void;
   onOpenModal?: (modal: ActiveModal) => void;
   onLoadSample?: () => void;
   loadingSample?: boolean;
@@ -37,7 +43,7 @@ interface Props {
   readOnly?: boolean;
 }
 
-type StageKey = 'raw' | 'production' | 'inventory' | 'pos' | 'online';
+type StageKey = 'raw' | 'production' | 'inventory' | 'pos' | 'sheets' | 'dispatches' | 'online';
 type StatusFilter = 'all' | 'alert' | 'active' | 'done' | 'overdue';
 type SortKey = 'sku' | 'alert' | 'qty' | 'date';
 type ViewMode = 'board' | 'table';
@@ -46,7 +52,7 @@ interface FlowRow {
   key: string;
   stage: StageKey;
   stageLabel: string;
-  entityType: 'item' | 'po' | 'production';
+  entityType: 'item' | 'po' | 'production' | 'sheet';
   entityId: string;
   sku: string;
   name: string;
@@ -113,6 +119,22 @@ const STAGE_META: Record<
     leftBorder: 'border-l-emerald-600',
     bgTint: 'bg-emerald-50/40',
   },
+  sheets: {
+    title: 'PO Size Sheets',
+    subtitle: 'Party PO required vs sent',
+    accentText: 'text-[#1D4ED8]',
+    topBorder: 'border-t-[#1D4ED8]',
+    leftBorder: 'border-l-[#1D4ED8]',
+    bgTint: 'bg-blue-50/40',
+  },
+  dispatches: {
+    title: 'Dispatches',
+    subtitle: 'Standalone bills & invoices',
+    accentText: 'text-indigo-700',
+    topBorder: 'border-t-indigo-600',
+    leftBorder: 'border-l-indigo-600',
+    bgTint: 'bg-indigo-50/40',
+  },
   online: {
     title: 'Online Items',
     subtitle: 'Separate store stock',
@@ -143,10 +165,13 @@ const TONE_BAR: Record<FlowRow['statusTone'], string> = {
 
 export const FlowOverview: React.FC<Props> = ({
   snapshot,
+  productionSheets = [],
   selectedDate,
   onSelectDate,
   selectedEntity,
   onSelectEntity,
+  onOpenProductionSheet,
+  onNavigate,
   onOpenModal,
   onLoadSample,
   loadingSample,
@@ -332,8 +357,85 @@ export const FlowOverview: React.FC<Props> = ({
       });
     }
 
+    for (const s of productionSheets) {
+      const isDispatchOnly = isDispatchOnlySheet(s);
+      const pct =
+        !isDispatchOnly && s.requiredTotal > 0
+          ? Math.min(100, Math.round((s.dispatchedTotal / s.requiredTotal) * 100))
+          : null;
+      const isDone = !isDispatchOnly && (s.status === 'completed' || (s.requiredTotal > 0 && s.pendingBalance <= 0));
+      const hasExtra = !isDispatchOnly && s.extraTotal > 0;
+      const articleLabel = (s.articleName || '').trim();
+      const partyLabel = (s.partyName || '').trim() || 'Unassigned Party';
+      const titleCode = articleLabel ? `${articleLabel} · ${s.color}` : s.color;
+      rows.push({
+        key: `sheet:${s.id}`,
+        stage: isDispatchOnly ? 'dispatches' : 'sheets',
+        stageLabel: isDispatchOnly ? 'Dispatches' : 'PO Size Sheets',
+        entityType: 'sheet',
+        entityId: s.id,
+        sku: titleCode,
+        name: partyLabel,
+        refCode: /^(\d|po[\s#-])/i.test(s.poNumber.trim())
+          ? `PO ${s.poNumber.trim().replace(/^po[\s#-]+/i, '')}`
+          : s.poNumber.trim(),
+        secondary: `${s.entryCount} ${s.entryCount === 1 ? 'bill' : 'bills'}`,
+        totalQty: isDispatchOnly ? s.dispatchedTotal : s.requiredTotal,
+        doneQty: s.dispatchedTotal,
+        leftQty: isDispatchOnly ? 0 : s.pendingBalance,
+        unit: 'PRS',
+        progressPct: pct,
+        statusLabel: isDispatchOnly
+          ? 'Dispatched'
+          : hasExtra
+            ? `Extra -${formatNum(s.extraTotal)}`
+            : isDone
+              ? 'Completed'
+              : 'Active',
+        statusTone: isDispatchOnly ? 'blue' : hasExtra ? 'red' : isDone ? 'nominal' : 'blue',
+        isAlert: hasExtra,
+        isOverdue: false,
+        isDone: isDispatchOnly || isDone,
+        isActive: !isDispatchOnly && !isDone,
+        dateStr: '',
+        sortQty: s.dispatchedTotal,
+      });
+    }
+
     return rows;
-  }, [snapshot, itemSellerCodeMap]);
+  }, [snapshot, productionSheets, itemSellerCodeMap]);
+
+  const { poSheetTotals, dispatchTotals } = useMemo(() => {
+    const po = { count: 0, required: 0, sent: 0, pending: 0, extra: 0, bills: 0 };
+    const disp = { count: 0, sent: 0, bills: 0 };
+    for (const s of productionSheets) {
+      if (isDispatchOnlySheet(s)) {
+        disp.count += 1;
+        disp.sent += s.dispatchedTotal;
+        disp.bills += s.entryCount;
+      } else {
+        po.count += 1;
+        po.required += s.requiredTotal;
+        po.sent += s.dispatchedTotal;
+        po.pending += s.pendingBalance;
+        po.extra += s.extraTotal;
+        po.bills += s.entryCount;
+      }
+    }
+    return {
+      poSheetTotals: {
+        ...po,
+        required: Math.round(po.required * 1000) / 1000,
+        sent: Math.round(po.sent * 1000) / 1000,
+        pending: Math.round(po.pending * 1000) / 1000,
+        extra: Math.round(po.extra * 1000) / 1000,
+      },
+      dispatchTotals: {
+        ...disp,
+        sent: Math.round(disp.sent * 1000) / 1000,
+      },
+    };
+  }, [productionSheets]);
 
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -379,7 +481,15 @@ export const FlowOverview: React.FC<Props> = ({
   }, [allRows, search, stageFilter, statusFilter, sortBy]);
 
   const countsByStage = useMemo(() => {
-    const counts: Record<StageKey, number> = { raw: 0, production: 0, inventory: 0, pos: 0, online: 0 };
+    const counts: Record<StageKey, number> = {
+      raw: 0,
+      production: 0,
+      inventory: 0,
+      pos: 0,
+      sheets: 0,
+      dispatches: 0,
+      online: 0,
+    };
     allRows.forEach((r) => {
       counts[r.stage] += 1;
     });
@@ -387,7 +497,9 @@ export const FlowOverview: React.FC<Props> = ({
   }, [allRows]);
 
   const visibleStages: StageKey[] =
-    stageFilter === 'all' ? ['raw', 'production', 'inventory', 'pos', 'online'] : [stageFilter];
+    stageFilter === 'all'
+      ? ['dispatches', 'sheets', 'pos', 'production', 'inventory', 'raw', 'online']
+      : [stageFilter];
 
   const hasActiveFilters =
     search.trim() !== '' ||
@@ -457,40 +569,77 @@ export const FlowOverview: React.FC<Props> = ({
       </div>
 
       {/* KPI Summary Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-px bg-slate-200 border border-slate-200 rounded-lg overflow-hidden">
-        <div className="bg-white px-4 py-3 min-w-0">
-          <div className="text-[11px] text-slate-500 truncate">PO Ordered</div>
-          <div className="font-mono text-lg font-bold text-slate-900 tabular-nums mt-0.5 truncate">
-            {formatNum(snapshot.totals.totalOrdered)}
+      {(() => {
+        const usePoSheetsPrimary = snapshot.purchaseOrders.length === 0 && poSheetTotals.count > 0;
+        const orderedVal = usePoSheetsPrimary ? poSheetTotals.required : snapshot.totals.totalOrdered;
+        const leftVal = usePoSheetsPrimary ? poSheetTotals.pending : snapshot.totals.totalLeft;
+        const goneVal = usePoSheetsPrimary ? poSheetTotals.sent : snapshot.totals.totalGone;
+        return (
+          <div className="grid grid-cols-2 sm:grid-cols-3 xl:grid-cols-5 gap-px bg-slate-200 border border-slate-200 rounded-lg overflow-hidden">
+            <div className="bg-white px-4 py-3 min-w-0">
+              <div className="text-[11px] text-slate-500 truncate">
+                {usePoSheetsPrimary ? 'PO Required (Sheets)' : 'PO Ordered'}
+              </div>
+              <div className="font-mono text-lg font-bold text-slate-900 tabular-nums mt-0.5 truncate">
+                {formatNum(orderedVal)}
+              </div>
+              {poSheetTotals.count > 0 && !usePoSheetsPrimary && (
+                <div className="text-[10px] text-[#1D4ED8] truncate">
+                  +{formatNum(poSheetTotals.required)} in PO sheets
+                </div>
+              )}
+              {usePoSheetsPrimary && (
+                <div className="text-[10px] text-[#1D4ED8] truncate">
+                  {poSheetTotals.count} PO {poSheetTotals.count === 1 ? 'sheet' : 'sheets'}
+                </div>
+              )}
+            </div>
+            <div className="bg-white px-4 py-3 min-w-0">
+              <div className="text-[11px] text-slate-500 truncate">
+                PO Dispatched
+              </div>
+              <div className="font-mono text-lg font-bold text-emerald-700 tabular-nums mt-0.5 truncate">
+                {formatNum(goneVal)}
+              </div>
+              {poSheetTotals.extra > 0 && (
+                <div className="text-[10px] text-rose-700 truncate">
+                  Extra: -{formatNum(poSheetTotals.extra)}
+                </div>
+              )}
+            </div>
+            <div className="bg-white px-4 py-3 min-w-0">
+              <div className="text-[11px] text-slate-500 truncate">
+                PO Balance Left
+              </div>
+              <div className="font-mono text-lg font-bold text-[#1D4ED8] tabular-nums mt-0.5 truncate">
+                {formatNum(leftVal)}
+              </div>
+              {usePoSheetsPrimary && (
+                <div className="text-[10px] text-slate-500 truncate">
+                  {poSheetTotals.bills} PO bills
+                </div>
+              )}
+            </div>
+            <div className="bg-white px-4 py-3 min-w-0">
+              <div className="text-[11px] text-indigo-700 font-medium truncate">
+                Dispatches (Separate)
+              </div>
+              <div className="font-mono text-lg font-bold text-indigo-700 tabular-nums mt-0.5 truncate">
+                {formatNum(dispatchTotals.sent)}
+              </div>
+              <div className="text-[10px] text-slate-500 truncate">
+                {dispatchTotals.bills} {dispatchTotals.bills === 1 ? 'bill item' : 'bill items'}
+              </div>
+            </div>
+            <div className="bg-white px-4 py-3 min-w-0 col-span-2 sm:col-span-1">
+              <div className="text-[11px] text-teal-700 font-medium truncate">Online Stock (Separate)</div>
+              <div className="font-mono text-lg font-bold text-teal-700 tabular-nums mt-0.5 truncate">
+                {formatNum(snapshot.totals.totalOnlineQty)}
+              </div>
+            </div>
           </div>
-        </div>
-        <div className="bg-white px-4 py-3 min-w-0">
-          <div className="text-[11px] text-slate-500 truncate">
-            Gone by {snapshot.isLive ? 'Now' : snapshot.asOfDate}
-          </div>
-          <div className="font-mono text-lg font-bold text-emerald-700 tabular-nums mt-0.5 truncate">
-            {formatNum(snapshot.totals.totalGone)}
-          </div>
-        </div>
-        <div className="bg-white px-4 py-3 min-w-0">
-          <div className="text-[11px] text-slate-500 truncate">Left to Ship</div>
-          <div className="font-mono text-lg font-bold text-[#1D4ED8] tabular-nums mt-0.5 truncate">
-            {formatNum(snapshot.totals.totalLeft)}
-          </div>
-        </div>
-        <div className="bg-white px-4 py-3 min-w-0">
-          <div className="text-[11px] text-slate-500 truncate">PO & Factory Stock</div>
-          <div className="font-mono text-lg font-bold text-slate-900 tabular-nums mt-0.5 truncate">
-            {formatNum(snapshot.totals.totalOnHand)}
-          </div>
-        </div>
-        <div className="bg-white px-4 py-3 min-w-0 col-span-2 sm:col-span-1">
-          <div className="text-[11px] text-teal-700 font-medium truncate">Online Stock (Separate)</div>
-          <div className="font-mono text-lg font-bold text-teal-700 tabular-nums mt-0.5 truncate">
-            {formatNum(snapshot.totals.totalOnlineQty)}
-          </div>
-        </div>
-      </div>
+        );
+      })()}
 
       {/* Empty State */}
       {!hasAnyData ? (
@@ -522,6 +671,15 @@ export const FlowOverview: React.FC<Props> = ({
                 <Plus className="w-3.5 h-3.5" />
                 Add First SKU
               </button>
+              {onNavigate && (
+                <button
+                  type="button"
+                  onClick={() => onNavigate('upload')}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium border border-slate-300 text-slate-700 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                >
+                  Upload Excel / Scan Bill
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -652,7 +810,7 @@ export const FlowOverview: React.FC<Props> = ({
                 >
                   All <span className="font-mono text-slate-400 ml-0.5 tabular-nums">{allRows.length}</span>
                 </button>
-                {(['raw', 'production', 'inventory', 'pos', 'online'] as StageKey[]).map((key) => (
+                {(['dispatches', 'sheets', 'pos', 'production', 'inventory', 'raw', 'online'] as StageKey[]).map((key) => (
                   <button
                     key={key}
                     type="button"
@@ -661,7 +819,9 @@ export const FlowOverview: React.FC<Props> = ({
                       stageFilter === key
                         ? key === 'online'
                           ? 'bg-white text-teal-800 shadow-sm'
-                          : 'bg-white text-slate-900 shadow-sm'
+                          : key === 'dispatches'
+                            ? 'bg-white text-indigo-800 shadow-sm'
+                            : 'bg-white text-slate-900 shadow-sm'
                         : 'text-slate-600 hover:text-slate-900'
                     }`}
                   >
@@ -745,11 +905,18 @@ export const FlowOverview: React.FC<Props> = ({
                           key={row.key}
                           row={row}
                           selected={
+                            row.entityType !== 'sheet' &&
                             !!selectedEntity &&
                             selectedEntity.type === row.entityType &&
                             selectedEntity.id === row.entityId
                           }
-                          onSelect={() => onSelectEntity({ type: row.entityType, id: row.entityId })}
+                          onSelect={() => {
+                            if (row.entityType === 'sheet') {
+                              onOpenProductionSheet?.(row.entityId);
+                            } else {
+                              onSelectEntity({ type: row.entityType, id: row.entityId });
+                            }
+                          }}
                         />
                       ))}
                     </div>
@@ -779,7 +946,13 @@ export const FlowOverview: React.FC<Props> = ({
                     {filteredRows.map((row) => (
                       <tr
                         key={row.key}
-                        onClick={() => onSelectEntity({ type: row.entityType, id: row.entityId })}
+                        onClick={() => {
+                          if (row.entityType === 'sheet') {
+                            onOpenProductionSheet?.(row.entityId);
+                          } else {
+                            onSelectEntity({ type: row.entityType, id: row.entityId });
+                          }
+                        }}
                         className="hover:bg-slate-50 transition-colors cursor-pointer"
                       >
                         <td className="px-4 py-2.5 font-mono text-xs font-bold text-slate-900 whitespace-nowrap">
@@ -819,7 +992,7 @@ export const FlowOverview: React.FC<Props> = ({
                           {row.stage === 'online' ? '—' : formatNum(row.doneQty)}
                         </td>
                         <td className="px-4 py-2.5 text-right font-mono text-xs font-semibold tabular-nums text-slate-900 whitespace-nowrap">
-                          {formatNum(row.leftQty)}
+                          {row.stage === 'dispatches' ? '—' : formatNum(row.leftQty)}
                         </td>
                         <td className={`px-4 py-2.5 text-xs font-medium whitespace-nowrap ${TONE_TEXT[row.statusTone]}`}>
                           {row.statusLabel}
@@ -915,18 +1088,31 @@ const FlowCard: React.FC<CardProps> = ({ row, selected, onSelect }) => {
               <div className="text-teal-700 font-medium truncate">Online</div>
             </div>
           </>
-        ) : row.stage === 'pos' ? (
+        ) : row.stage === 'dispatches' ? (
+          <>
+            <div className="col-span-2 min-w-0">
+              <div className="text-[10px] text-slate-400">Dispatched Qty</div>
+              <div className="font-mono font-bold text-indigo-700 tabular-nums truncate">
+                {formatNum(row.doneQty)} {row.unit}
+              </div>
+            </div>
+            <div className="text-right min-w-0">
+              <div className="text-[10px] text-slate-400">Type</div>
+              <div className="text-indigo-700 font-medium truncate">Bill</div>
+            </div>
+          </>
+        ) : row.stage === 'pos' || row.stage === 'sheets' ? (
           <>
             <div className="min-w-0">
-              <div className="text-[10px] text-slate-400">Ordered</div>
+              <div className="text-[10px] text-slate-400">{row.stage === 'sheets' ? 'Req' : 'Ordered'}</div>
               <div className="font-mono font-semibold text-slate-800 tabular-nums truncate">{formatNum(row.totalQty)}</div>
             </div>
             <div className="min-w-0">
-              <div className="text-[10px] text-slate-400">Gone</div>
+              <div className="text-[10px] text-slate-400">{row.stage === 'sheets' ? 'Sent' : 'Gone'}</div>
               <div className="font-mono font-semibold text-emerald-700 tabular-nums truncate">{formatNum(row.doneQty)}</div>
             </div>
             <div className="text-right min-w-0">
-              <div className="text-[10px] text-slate-400">Left</div>
+              <div className="text-[10px] text-slate-400">{row.stage === 'sheets' ? 'Bal' : 'Left'}</div>
               <div className="font-mono font-bold text-[#1D4ED8] tabular-nums truncate">{formatNum(row.leftQty)}</div>
             </div>
           </>

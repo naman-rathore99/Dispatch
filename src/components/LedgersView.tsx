@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Download, FileSpreadsheet, Plus, Search } from 'lucide-react';
 import {
   CATEGORY_LABELS,
@@ -11,6 +11,7 @@ import {
   VARIANT_LABELS,
   formatNum,
   getLinkedPartners,
+  isDispatchOnlySheet,
   todayIso,
   type ActiveModal,
   type NavView,
@@ -20,6 +21,7 @@ import {
 } from '../types/ledger';
 import { exportExcelWorkbook, exportPdfReport } from '../lib/exportEngine';
 import { ProductionMatrixPanel } from './ProductionMatrixPanel';
+import { DispatchInvoicesPanel } from './DispatchInvoicesPanel';
 
 interface LedgerProps {
   data: WorkspaceData;
@@ -40,11 +42,44 @@ export const PurchaseOrdersLedger: React.FC<LedgerProps> = ({
   onOpenModal,
   onToast,
   readOnly = false,
+  uid = '',
+  productionSheets = [],
+  onNavigate,
+  onOpenScanner,
+  initialSheetId = null,
 }) => {
+  const dispatchSheets = useMemo(
+    () => productionSheets.filter((s) => isDispatchOnlySheet(s)),
+    [productionSheets],
+  );
+  const poSizeSheets = useMemo(
+    () => productionSheets.filter((s) => !isDispatchOnlySheet(s)),
+    [productionSheets],
+  );
+
+  const [section, setSection] = useState<'dispatches' | 'sheets' | 'pos'>(() => {
+    if (initialSheetId) {
+      const target = productionSheets.find((s) => s.id === initialSheetId);
+      if (target) return isDispatchOnlySheet(target) ? 'dispatches' : 'sheets';
+    }
+    if (dispatchSheets.length > 0) return 'dispatches';
+    if (poSizeSheets.length > 0) return 'sheets';
+    return 'pos';
+  });
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | POStatus>('all');
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const today = todayIso();
+
+  useEffect(() => {
+    if (!initialSheetId) return;
+    const target = productionSheets.find((s) => s.id === initialSheetId);
+    if (target) {
+      setSection(isDispatchOnlySheet(target) ? 'dispatches' : 'sheets');
+    } else {
+      setSection('dispatches');
+    }
+  }, [initialSheetId, productionSheets]);
 
   const itemSellerMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -81,51 +116,120 @@ export const PurchaseOrdersLedger: React.FC<LedgerProps> = ({
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
           <h1 className="font-display text-2xl font-bold tracking-tight text-slate-900">
-            Purchase Orders
+            PO &amp; Dispatches
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Expand any PO to inspect dated dispatches, quantities gone by now, and exact remaining balance.
+            {section === 'dispatches'
+              ? 'Standalone dispatch bills and scanned GST invoices grouped by Bill No. — kept separate from PO targets.'
+              : section === 'sheets'
+                ? 'PO Size-Matrix trackers organized as Party → Article → Color with Required, Sent, Balance, and Excel export.'
+                : 'Expand any PO to inspect dated dispatches, quantities gone by now, and exact remaining balance.'}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        {section === 'pos' && (
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => handleExport('xlsx')}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white border border-slate-300 text-slate-800 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+              Excel
+            </button>
+            <button
+              type="button"
+              onClick={() => handleExport('pdf')}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white border border-slate-300 text-slate-800 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5 text-[#1D4ED8]" />
+              PDF
+            </button>
+            {!readOnly && onOpenModal && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onOpenModal({ type: 'log_dispatch' })}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white border border-slate-300 text-slate-800 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                >
+                  Log Dispatch
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onOpenModal({ type: 'new_po' })}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#1D4ED8] text-white rounded-md hover:bg-[#1E40AF] cursor-pointer whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  New PO
+                </button>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Section Tabs */}
+      <div className="flex flex-wrap items-center gap-1 border-b border-slate-200 pb-3">
+        <div className="flex flex-wrap items-center gap-1 bg-slate-200/70 p-0.5 rounded-md">
           <button
             type="button"
-            onClick={() => handleExport('xlsx')}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white border border-slate-300 text-slate-800 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+            onClick={() => setSection('dispatches')}
+            className={`px-3 py-1.5 text-xs font-semibold rounded cursor-pointer whitespace-nowrap ${
+              section === 'dispatches' ? 'bg-white text-indigo-800 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+            }`}
           >
-            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
-            Excel
+            Dispatches{' '}
+            <span className="font-mono text-slate-400 ml-1 tabular-nums">
+              {dispatchSheets.length}
+            </span>
           </button>
           <button
             type="button"
-            onClick={() => handleExport('pdf')}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white border border-slate-300 text-slate-800 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+            onClick={() => setSection('sheets')}
+            className={`px-3 py-1.5 text-xs font-semibold rounded cursor-pointer whitespace-nowrap ${
+              section === 'sheets' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+            }`}
           >
-            <Download className="w-3.5 h-3.5 text-[#1D4ED8]" />
-            PDF
+            PO Size Sheets{' '}
+            <span className="font-mono text-slate-400 ml-1 tabular-nums">
+              {poSizeSheets.length}
+            </span>
           </button>
-          {!readOnly && onOpenModal && (
-            <>
-              <button
-                type="button"
-                onClick={() => onOpenModal({ type: 'log_dispatch' })}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-white border border-slate-300 text-slate-800 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap"
-              >
-                Log Dispatch
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenModal({ type: 'new_po' })}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-[#1D4ED8] text-white rounded-md hover:bg-[#1E40AF] cursor-pointer whitespace-nowrap"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                New PO
-              </button>
-            </>
-          )}
+          <button
+            type="button"
+            onClick={() => setSection('pos')}
+            className={`px-3 py-1.5 text-xs font-semibold rounded cursor-pointer whitespace-nowrap ${
+              section === 'pos' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            Purchase Orders{' '}
+            <span className="font-mono text-slate-400 ml-1 tabular-nums">
+              {data.purchaseOrders.length}
+            </span>
+          </button>
         </div>
       </div>
 
+      {section === 'dispatches' ? (
+        <DispatchInvoicesPanel
+          uid={uid}
+          dispatchSheets={dispatchSheets}
+          onOpenScanner={onOpenScanner}
+          onToast={onToast}
+          readOnly={readOnly}
+          initialSheetId={initialSheetId}
+        />
+      ) : section === 'sheets' ? (
+        <ProductionMatrixPanel
+          uid={uid}
+          sheets={poSizeSheets}
+          onNavigate={onNavigate}
+          onOpenScanner={onOpenScanner}
+          onToast={onToast}
+          readOnly={readOnly}
+          initialSheetId={initialSheetId}
+        />
+      ) : (
+      <>
       <div className="bg-white border border-slate-200 rounded-lg p-3 flex flex-wrap items-center gap-3 min-w-0">
         <div className="relative w-full sm:flex-1 min-w-0 sm:min-w-[200px]">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -298,6 +402,8 @@ export const PurchaseOrdersLedger: React.FC<LedgerProps> = ({
           </table>
         </div>
       </div>
+      </>
+      )}
     </div>
   );
 };
@@ -697,10 +803,8 @@ export const ProductionLedger: React.FC<LedgerProps> = ({
   onOpenScanner,
   initialSheetId = null,
 }) => {
-  const [section, setSection] = useState<'matrix' | 'batches'>(
-    initialSheetId || productionSheets.length > 0 || !data.productionRuns.length
-      ? 'matrix'
-      : 'batches',
+  const [section, setSection] = useState<'batches' | 'matrix'>(
+    initialSheetId ? 'matrix' : 'batches',
   );
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | ProductionStatus>('all');
@@ -779,47 +883,22 @@ export const ProductionLedger: React.FC<LedgerProps> = ({
         )}
       </div>
 
-      {/* Section Tabs */}
-      <div className="flex flex-wrap items-center gap-1 border-b border-slate-200 pb-3">
-        <div className="flex items-center gap-1 bg-slate-200/70 p-0.5 rounded-md">
+      {/* Section Header */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3">
+        <span className="text-xs font-semibold text-slate-700">
+          Batch Runs <span className="font-mono text-slate-400 ml-1 tabular-nums">{data.productionRuns.length}</span>
+        </span>
+        {onNavigate && (
           <button
             type="button"
-            onClick={() => setSection('matrix')}
-            className={`px-3 py-1.5 text-xs font-semibold rounded cursor-pointer whitespace-nowrap ${
-              section === 'matrix' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-            }`}
+            onClick={() => onNavigate('pos')}
+            className="text-xs font-medium text-[#1D4ED8] hover:underline cursor-pointer whitespace-nowrap"
           >
-            PO Size Sheets{' '}
-            <span className="font-mono text-slate-400 ml-1 tabular-nums">
-              {productionSheets.length}
-            </span>
+            Dispatches &amp; PO Size Sheets →
           </button>
-          <button
-            type="button"
-            onClick={() => setSection('batches')}
-            className={`px-3 py-1.5 text-xs font-semibold rounded cursor-pointer whitespace-nowrap ${
-              section === 'batches' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Batch Runs{' '}
-            <span className="font-mono text-slate-400 ml-1 tabular-nums">
-              {data.productionRuns.length}
-            </span>
-          </button>
-        </div>
+        )}
       </div>
 
-      {section === 'matrix' ? (
-        <ProductionMatrixPanel
-          uid={uid}
-          sheets={productionSheets}
-          onNavigate={onNavigate}
-          onOpenScanner={onOpenScanner}
-          onToast={onToast}
-          readOnly={readOnly}
-          initialSheetId={initialSheetId}
-        />
-      ) : (
       <>
       <div className="bg-white border border-slate-200 rounded-lg p-3 flex flex-wrap items-center gap-3 min-w-0">
         <div className="relative w-full sm:flex-1 min-w-0 sm:min-w-[200px]">
@@ -946,7 +1025,6 @@ export const ProductionLedger: React.FC<LedgerProps> = ({
         </div>
       </div>
       </>
-      )}
     </div>
   );
 };

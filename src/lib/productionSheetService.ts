@@ -287,8 +287,12 @@ export async function addSheetEntry(
   const billNo = clampStr(input.billNo, VALIDATION_BOUNDS.BILL_NO_MAX);
   if (!billNo) throw new Error('Bill No. is required.');
   const dispatchDate = /^\d{4}-\d{2}-\d{2}$/.test(input.dispatchDate) ? input.dispatchDate : todayIso();
-  const qtyBySize = sanitizeQtyMap(sheet.sizes, input.qtyBySize);
-  const rowTotal = roundQty(sheet.sizes.reduce((sum, sz) => sum + (qtyBySize[sz] || 0), 0));
+  const incomingKeys = Object.keys(input.qtyBySize).filter((k) => Number(input.qtyBySize[k]) > 0);
+  const mergedSizes = sanitizeSizes([...sheet.sizes, ...incomingKeys]);
+  const hasNewSizes = mergedSizes.length > sheet.sizes.length;
+  const mergedRequired: Record<string, number> = sanitizeQtyMap(mergedSizes, sheet.requiredBySize);
+  const qtyBySize = sanitizeQtyMap(mergedSizes, input.qtyBySize);
+  const rowTotal = roundQty(mergedSizes.reduce((sum, sz) => sum + (qtyBySize[sz] || 0), 0));
   if (rowTotal <= 0) throw new Error('Enter a quantity for at least one size.');
 
   const entryId = genId('pse');
@@ -306,7 +310,7 @@ export async function addSheetEntry(
     const maxSr = existingEntries.reduce((m, e) => Math.max(m, e.srNo || 0), 0);
     const nextSr = Math.min(10000, maxSr + 1);
     const allEntries = [...existingEntries, { qtyBySize }];
-    const metrics = computeSheetMetrics(sheet.sizes, sheet.requiredBySize, allEntries);
+    const metrics = computeSheetMetrics(mergedSizes, mergedRequired, allEntries);
     const nextStatus: ProductionSheetStatus =
       metrics.pendingBalance <= 0.0001 && metrics.requiredTotal > 0 ? 'completed' : 'active';
 
@@ -323,7 +327,7 @@ export async function addSheetEntry(
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
-    batch.update(doc(db, 'productionSheets', sheet.id), {
+    const sheetUpdate: Record<string, unknown> = {
       sentBySize: metrics.sentBySize,
       dispatchedTotal: metrics.dispatchedTotal,
       netBalance: metrics.netBalance,
@@ -332,7 +336,12 @@ export async function addSheetEntry(
       entryCount: allEntries.length,
       status: nextStatus,
       updatedAt: serverTimestamp(),
-    });
+    };
+    if (hasNewSizes) {
+      sheetUpdate.sizes = mergedSizes;
+      sheetUpdate.requiredBySize = mergedRequired;
+    }
+    batch.update(doc(db, 'productionSheets', sheet.id), sheetUpdate);
     await batch.commit();
     return entryId;
   } catch (err) {

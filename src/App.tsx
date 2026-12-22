@@ -62,7 +62,7 @@ const EMPTY_DATA: WorkspaceData = {
 const NAV_ITEMS: { id: NavView; label: string; icon: typeof Layers }[] = [
   { id: 'stage', label: 'Operations Flow', icon: Layers },
   { id: 'timeline', label: 'Timeline', icon: Clock },
-  { id: 'pos', label: 'Purchase Orders', icon: ClipboardList },
+  { id: 'pos', label: 'PO & Dispatches', icon: ClipboardList },
   { id: 'inventory', label: 'Inventory', icon: Boxes },
   { id: 'production', label: 'Production', icon: Factory },
   { id: 'upload', label: 'Upload Data', icon: Upload },
@@ -290,6 +290,7 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     if (item.id === 'upload') setUploadTab(undefined);
+                    if (item.id === 'pos' || item.id === 'production') setFocusSheetId(null);
                     setActiveView(item.id);
                     setMobileNavOpen(false);
                   }}
@@ -541,10 +542,16 @@ export default function App() {
             ) : activeView === 'stage' ? (
               <FlowOverview
                 snapshot={snapshot}
+                productionSheets={productionSheets}
                 selectedDate={selectedDate}
                 onSelectDate={setSelectedDate}
                 selectedEntity={selectedEntity}
                 onSelectEntity={setSelectedEntity}
+                onOpenProductionSheet={(sheetId) => {
+                  setFocusSheetId(sheetId);
+                  setActiveView('pos');
+                }}
+                onNavigate={(v) => setActiveView(v)}
                 onOpenModal={setActiveModal}
                 onLoadSample={handleLoadSample}
                 loadingSample={loadingSample}
@@ -566,6 +573,18 @@ export default function App() {
                 onSelectEntity={setSelectedEntity}
                 onOpenModal={setActiveModal}
                 onToast={showToast}
+                uid={user.uid}
+                productionSheets={productionSheets}
+                onNavigate={(v) => {
+                  setFocusSheetId(null);
+                  if (v === 'upload') setUploadTab('matrix');
+                  setActiveView(v);
+                }}
+                onOpenScanner={() => {
+                  setUploadTab('scan');
+                  setActiveView('upload');
+                }}
+                initialSheetId={focusSheetId}
               />
             ) : activeView === 'inventory' ? (
               <InventoryLedger

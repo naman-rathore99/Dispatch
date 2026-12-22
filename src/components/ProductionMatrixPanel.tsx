@@ -111,7 +111,7 @@ function addTotals(acc: RollupTotals, s: ProductionSheet): void {
   acc.dispatchedTotal = roundQty(acc.dispatchedTotal + s.dispatchedTotal);
   acc.pendingBalance = roundQty(acc.pendingBalance + s.pendingBalance);
   acc.netBalance = roundQty(acc.netBalance + s.netBalance);
-  acc.extraTotal = roundQty(acc.extraTotal + s.extraTotal);
+  if (s.requiredTotal > 0) acc.extraTotal = roundQty(acc.extraTotal + s.extraTotal);
   acc.billCount += s.entryCount;
 }
 
@@ -684,24 +684,37 @@ export const ProductionMatrixPanel: React.FC<Props> = ({
           </div>
           <div
             className={`border rounded-lg px-4 py-3 ${
-              liveMetrics.extraTotal > 0 ? 'bg-rose-50 border-rose-200' : 'bg-white border-slate-200'
+              liveMetrics.requiredTotal > 0 && liveMetrics.extraTotal > 0
+                ? 'bg-rose-50 border-rose-200'
+                : 'bg-white border-slate-200'
             }`}
           >
             <div className="text-[11px] font-medium text-slate-500">Extra Sent</div>
             <div
               className={`font-mono text-lg font-bold tabular-nums mt-0.5 ${
-                liveMetrics.extraTotal > 0 ? 'text-rose-700' : 'text-slate-400'
+                liveMetrics.requiredTotal > 0 && liveMetrics.extraTotal > 0
+                  ? 'text-rose-700'
+                  : 'text-slate-400'
               }`}
             >
-              {liveMetrics.extraTotal > 0 ? `-${formatNum(liveMetrics.extraTotal)}` : '0'}
+              {liveMetrics.requiredTotal > 0 && liveMetrics.extraTotal > 0
+                ? `-${formatNum(liveMetrics.extraTotal)}`
+                : '0'}
             </div>
-            {liveMetrics.extraTotal > 0 && (
+            {liveMetrics.requiredTotal > 0 && liveMetrics.extraTotal > 0 ? (
               <div className="text-[10px] text-rose-700">Over-dispatched across sizes</div>
-            )}
+            ) : liveMetrics.requiredTotal === 0 ? (
+              <div className="text-[10px] text-slate-400">No PO required target set</div>
+            ) : null}
           </div>
         </div>
 
         {/* Exact Excel-style Matrix Table */}
+        {activeSheet.notes && (
+          <div className="bg-slate-50 border border-slate-200 rounded-lg px-4 py-2 text-xs text-slate-700">
+            {activeSheet.notes}
+          </div>
+        )}
         <div className="bg-white border border-slate-900/20 rounded-lg overflow-hidden shadow-xs">
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-xs">
@@ -732,7 +745,7 @@ export const ProductionMatrixPanel: React.FC<Props> = ({
                   <th rowSpan={3} className="px-2.5 py-2 font-semibold text-center border-r border-slate-300 whitespace-nowrap w-14">
                     Sr.<br />No.
                   </th>
-                  <th rowSpan={3} className="px-2.5 py-2 font-semibold text-center border-r border-slate-300 whitespace-nowrap w-20">
+                  <th rowSpan={3} className="px-2.5 py-2 font-semibold text-center border-r border-slate-300 whitespace-nowrap min-w-[120px]">
                     Bill<br />No.
                   </th>
                   <th rowSpan={3} className="px-3 py-2 font-semibold text-center border-r border-slate-300 whitespace-nowrap w-28">
@@ -793,8 +806,13 @@ export const ProductionMatrixPanel: React.FC<Props> = ({
                       <td className="px-2.5 py-2 text-center font-mono font-semibold text-slate-700 border-r border-slate-200 tabular-nums">
                         {entry.srNo || idx + 1}
                       </td>
-                      <td className="px-2.5 py-2 text-center font-mono font-semibold text-slate-900 border-r border-slate-200 tabular-nums">
-                        {entry.billNo}
+                      <td className="px-2.5 py-2 text-center border-r border-slate-200 whitespace-nowrap">
+                        <div className="font-mono font-semibold text-slate-900 tabular-nums">{entry.billNo}</div>
+                        {entry.notes && (
+                          <div className="text-[10px] text-slate-500 font-normal truncate max-w-[200px] mx-auto" title={entry.notes}>
+                            {entry.notes}
+                          </div>
+                        )}
                       </td>
                       <td className="px-3 py-2 text-center font-mono font-medium text-slate-800 border-r border-slate-200 whitespace-nowrap">
                         {formatDisplayDate(entry.dispatchDate)}
@@ -848,29 +866,34 @@ export const ProductionMatrixPanel: React.FC<Props> = ({
                   </td>
                   {sizes.map((sz) => {
                     const bal = liveMetrics.balanceBySize[sz] ?? 0;
-                    const isExtra = bal < 0;
+                    const noReq = liveMetrics.requiredTotal === 0;
+                    const isExtra = !noReq && bal < 0;
                     return (
                       <td
                         key={sz}
                         className={`px-2.5 py-2 text-center font-mono italic text-sm tabular-nums border-r border-slate-300 ${
-                          isExtra
-                            ? 'bg-rose-100 text-rose-800'
-                            : bal === 0
-                              ? 'bg-emerald-50 text-emerald-800'
-                              : 'text-slate-900'
+                          noReq
+                            ? 'text-slate-400'
+                            : isExtra
+                              ? 'bg-rose-100 text-rose-800'
+                              : bal === 0
+                                ? 'bg-emerald-50 text-emerald-800'
+                                : 'text-slate-900'
                         }`}
                         title={
-                          isExtra
-                            ? `Sent ${formatNum(Math.abs(bal))} extra for size ${sz}`
-                            : `${formatNum(bal)} remaining for size ${sz}`
+                          noReq
+                            ? 'No PO required qty set'
+                            : isExtra
+                              ? `Sent ${formatNum(Math.abs(bal))} extra for size ${sz}`
+                              : `${formatNum(bal)} remaining for size ${sz}`
                         }
                       >
-                        {formatNum(bal)}
+                        {noReq ? '—' : formatNum(bal)}
                       </td>
                     );
                   })}
                   <td className="px-3 py-2 text-center font-mono italic text-sm tabular-nums text-slate-900 bg-slate-50">
-                    {formatNum(liveMetrics.netBalance)}
+                    {liveMetrics.requiredTotal === 0 ? '—' : formatNum(liveMetrics.netBalance)}
                   </td>
                   {!readOnly && <td className="border-l border-slate-200 bg-slate-50" />}
                 </tr>
@@ -1362,10 +1385,12 @@ const SheetCard: React.FC<SheetCardProps> = ({ sheet: s, onSelect }) => {
           <span className="text-slate-500 font-mono truncate">
             Sizes: {s.sizes.join(', ')} · {s.entryCount} bills
           </span>
-          {s.extraTotal > 0 ? (
+          {s.requiredTotal > 0 && s.extraTotal > 0 ? (
             <span className="font-mono font-semibold text-rose-700 bg-rose-50 px-1.5 py-0.5 rounded shrink-0 ml-2">
               -{formatNum(s.extraTotal)}
             </span>
+          ) : s.requiredTotal === 0 ? (
+            <span className="font-medium text-indigo-700 shrink-0 ml-2">Dispatched</span>
           ) : s.pendingBalance <= 0 && s.requiredTotal > 0 ? (
             <span className="font-semibold text-emerald-700 shrink-0 ml-2">Done</span>
           ) : (

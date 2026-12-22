@@ -428,3 +428,68 @@ export function roundQty(n: number): number {
 export function clampStr(str: string, max: number): string {
   return str.trim().slice(0, max);
 }
+
+/**
+ * Standalone dispatch bills have no PO required target (requiredTotal === 0),
+ * keeping them cleanly separate from PO Size-Matrix tracking sheets.
+ */
+export function isDispatchOnlySheet(sheet: Pick<ProductionSheet, 'requiredTotal'>): boolean {
+  return Number(sheet.requiredTotal || 0) <= 0;
+}
+
+export interface ParsedDispatchMeta {
+  eWayBillNo: string;
+  packages: string;
+  rateText: string;
+  amountText: string;
+  taxText: string;
+  totalText: string;
+  supplierName: string;
+  hsnCode: string;
+  poDate: string;
+  description: string;
+}
+
+export function parseDispatchMeta(notes: string): ParsedDispatchMeta {
+  const empty: ParsedDispatchMeta = {
+    eWayBillNo: '',
+    packages: '',
+    rateText: '',
+    amountText: '',
+    taxText: '',
+    totalText: '',
+    supplierName: '',
+    hsnCode: '',
+    poDate: '',
+    description: '',
+  };
+  if (!notes) return empty;
+  const parts = notes.split(/\s*·\s*/).map((p) => p.trim()).filter(Boolean);
+  for (const p of parts) {
+    if (/^e-?way(\s*bill)?\s*:/i.test(p)) {
+      empty.eWayBillNo = p.replace(/^e-?way(\s*bill)?\s*:\s*/i, '').trim();
+    } else if (/pkts|packets|ctns|cartons|boxes|bags/i.test(p)) {
+      empty.packages = p;
+    } else if (/^rate\s+/i.test(p)) {
+      empty.rateText = p.replace(/^rate\s+/i, '').trim();
+    } else if (/^amt\s+/i.test(p)) {
+      empty.amountText = p.replace(/^amt\s+/i, '').trim();
+    } else if (/^(gst|tax)\s+/i.test(p)) {
+      empty.taxText = p.replace(/^(gst|tax)\s+/i, '').trim();
+    } else if (/^total\s+/i.test(p)) {
+      empty.totalText = p.replace(/^total\s+/i, '').trim();
+    } else if (/^hsn\s+/i.test(p)) {
+      empty.hsnCode = p.replace(/^hsn\s+/i, '').trim();
+    } else if (/^po\s*date\s*:/i.test(p)) {
+      empty.poDate = p.replace(/^po\s*date\s*:\s*/i, '').trim();
+    } else if (/^bill\s+/i.test(p)) {
+      continue;
+    } else if (/(pvt\.?\s*ltd|llp|inc|impex|exports|enterprises|traders|industries|co\.|corp)/i.test(p)) {
+      empty.supplierName = p;
+    } else if (!empty.description) {
+      empty.description = p;
+    }
+  }
+  return empty;
+}
+

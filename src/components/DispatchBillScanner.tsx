@@ -124,12 +124,27 @@ function buildEntryNotes(invoice: ScannedInvoice, item: ReviewLineItem): string 
   const parts: string[] = [];
   if (invoice.eWayBillNo) parts.push(`e-Way: ${invoice.eWayBillNo}`);
   if (invoice.packages) parts.push(invoice.packages);
-  if (item.rate > 0) parts.push(`Rate ${item.rate}/${item.unit || 'PRS'}`);
+  if (item.rate > 0) parts.push(`Rate ₹${formatNum(item.rate)}/${item.unit || 'PRS'}`);
+  if (item.amount > 0) parts.push(`Amt ₹${formatNum(item.amount)}`);
+  if (item.hsnCode) parts.push(`HSN ${item.hsnCode}`);
+  if (invoice.poDate) parts.push(`PO Date: ${invoice.poDate}`);
   if (invoice.supplierName) parts.push(invoice.supplierName);
   if (item.description && item.design && !item.description.toLowerCase().includes(item.design.toLowerCase())) {
     parts.push(item.description);
   }
   return clampStr(parts.join(' · '), VALIDATION_BOUNDS.ENTRY_NOTES_MAX);
+}
+
+function buildSheetNotes(invoice: ScannedInvoice): string {
+  const parts: string[] = [];
+  if (invoice.invoiceNo) parts.push(`Bill ${invoice.invoiceNo}`);
+  if (invoice.eWayBillNo) parts.push(`e-Way: ${invoice.eWayBillNo}`);
+  if (invoice.packages) parts.push(invoice.packages);
+  if (invoice.taxAmount > 0) parts.push(`GST ₹${formatNum(invoice.taxAmount)}`);
+  if (invoice.grandTotal > 0) parts.push(`Total ₹${formatNum(invoice.grandTotal)}`);
+  if (invoice.poDate) parts.push(`PO Date: ${invoice.poDate}`);
+  if (invoice.supplierName) parts.push(invoice.supplierName);
+  return clampStr(parts.join(' · '), VALIDATION_BOUNDS.NOTES_MAX);
 }
 
 export const DispatchBillScanner: React.FC<Props> = ({
@@ -353,7 +368,7 @@ export const DispatchBillScanner: React.FC<Props> = ({
             sizes: sizeLabels,
             requiredBySize,
             sourceFile: fileName || 'invoice-scan',
-            notes: invoice.eWayBillNo ? `e-Way Bill: ${invoice.eWayBillNo}` : '',
+            notes: buildSheetNotes(invoice),
             entries: [
               {
                 srNo: 1,
@@ -403,10 +418,10 @@ export const DispatchBillScanner: React.FC<Props> = ({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => onNavigate('production', savedSheetId)}
+              onClick={() => onNavigate('pos', savedSheetId)}
               className="px-3 py-1.5 text-xs font-semibold bg-emerald-700 text-white rounded-md hover:bg-emerald-800 cursor-pointer whitespace-nowrap"
             >
-              Open PO Size Sheets
+              Open Dispatches
             </button>
             <button
               type="button"

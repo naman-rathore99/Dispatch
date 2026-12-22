@@ -61,7 +61,7 @@ const KIND_TABS: { id: UploadTab; label: string; desc: string }[] = [
   },
   {
     id: 'matrix',
-    label: 'PO Size Matrix (Production)',
+    label: 'Dispatch Size Sheets',
     desc: 'Upload Party dispatch sheets (.xlsx / .csv) organized as Party → Article → Color. Auto-detects stacked and side-by-side PO tables.',
   },
   {
@@ -465,17 +465,17 @@ export const DataUploader: React.FC<Props> = ({
               type="button"
               onClick={() =>
                 tab === 'matrix'
-                  ? onNavigate('production', lastMatrixId)
+                  ? onNavigate('pos', lastMatrixId)
                   : onNavigate(tab === 'stock' ? 'inventory' : 'pos')
               }
               className="px-3 py-1.5 text-xs font-semibold bg-emerald-700 text-white rounded-md hover:bg-emerald-800 cursor-pointer whitespace-nowrap"
             >
               View{' '}
               {tab === 'matrix'
-                ? 'PO Size Sheet'
+                ? 'Dispatch Sheet'
                 : tab === 'stock'
                   ? 'Inventory'
-                  : 'Purchase Orders'}
+                  : 'PO & Dispatches'}
             </button>
             <button
               type="button"
