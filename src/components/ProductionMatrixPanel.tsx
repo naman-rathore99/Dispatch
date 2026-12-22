@@ -7,6 +7,7 @@ import {
   FileSpreadsheet,
   Pencil,
   Plus,
+  ScanLine,
   Search,
   Trash2,
   Upload,
@@ -41,6 +42,7 @@ interface Props {
   uid: string;
   sheets: ProductionSheet[];
   onNavigate?: (view: NavView) => void;
+  onOpenScanner?: () => void;
   onToast: (msg: string) => void;
   readOnly?: boolean;
   initialSheetId?: string | null;
@@ -128,6 +130,7 @@ export const ProductionMatrixPanel: React.FC<Props> = ({
   uid,
   sheets,
   onNavigate,
+  onOpenScanner,
   onToast,
   readOnly = false,
   initialSheetId = null,
@@ -997,6 +1000,16 @@ export const ProductionMatrixPanel: React.FC<Props> = ({
             )}
             {!readOnly && (
               <>
+                {onOpenScanner && (
+                  <button
+                    type="button"
+                    onClick={onOpenScanner}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-white border border-slate-300 text-slate-800 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                  >
+                    <ScanLine className="w-3.5 h-3.5 text-emerald-700" />
+                    Scan Bill
+                  </button>
+                )}
                 {onNavigate && (
                   <button
                     type="button"
@@ -1063,6 +1076,16 @@ export const ProductionMatrixPanel: React.FC<Props> = ({
           </p>
           {!readOnly && (
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+              {onOpenScanner && (
+                <button
+                  type="button"
+                  onClick={onOpenScanner}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold bg-emerald-700 text-white rounded-md hover:bg-emerald-800 cursor-pointer"
+                >
+                  <ScanLine className="w-3.5 h-3.5" />
+                  Scan Dispatch Bill
+                </button>
+              )}
               {onNavigate && (
                 <button
                   type="button"

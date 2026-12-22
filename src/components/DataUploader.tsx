@@ -1,10 +1,11 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
   Download,
   FileSpreadsheet,
   RotateCcw,
+  ScanLine,
   Upload,
 } from 'lucide-react';
 import {
@@ -15,6 +16,7 @@ import {
   computeSheetMetrics,
   formatNum,
   type NavView,
+  type ProductionSheet,
   type WorkspaceData,
 } from '../types/ledger';
 import {
@@ -39,16 +41,24 @@ import {
   type ParsedMatrixSheet,
 } from '../lib/productionMatrixExcel';
 import { createProductionSheetWithEntries } from '../lib/productionSheetService';
+import { DispatchBillScanner } from './DispatchBillScanner';
 
-type UploadTab = ImportKind | 'matrix';
+export type UploadTab = ImportKind | 'matrix' | 'scan';
 
 interface Props {
   data: WorkspaceData;
+  productionSheets: ProductionSheet[];
+  initialTab?: UploadTab;
   onNavigate: (view: NavView, matrixSheetId?: string) => void;
   onToast: (msg: string) => void;
 }
 
 const KIND_TABS: { id: UploadTab; label: string; desc: string }[] = [
+  {
+    id: 'scan',
+    label: 'Scan Dispatch Bill',
+    desc: 'Drop an invoice or challan photo/PDF to auto-detect Party, PO #, e-Way bill, items, and sizes for review.',
+  },
   {
     id: 'matrix',
     label: 'PO Size Matrix (Production)',
@@ -71,10 +81,24 @@ const KIND_TABS: { id: UploadTab; label: string; desc: string }[] = [
   },
 ];
 
-export const DataUploader: React.FC<Props> = ({ data, onNavigate, onToast }) => {
+export const DataUploader: React.FC<Props> = ({
+  data,
+  productionSheets,
+  initialTab,
+  onNavigate,
+  onToast,
+}) => {
   const inputRef = useRef<HTMLInputElement | null>(null);
-  const [tab, setTab] = useState<UploadTab>('matrix');
-  const kind: ImportKind = tab === 'matrix' ? 'stock' : tab;
+  const [tab, setTab] = useState<UploadTab>(initialTab || 'matrix');
+  const kind: ImportKind = tab === 'matrix' || tab === 'scan' ? 'stock' : tab;
+
+  useEffect(() => {
+    if (initialTab) {
+      setTab(initialTab);
+      setResultMsg(null);
+      setError(null);
+    }
+  }, [initialTab]);
   const [stockMode, setStockMode] = useState<StockApplyMode>('set');
   const [defaultCategory, setDefaultCategory] = useState<ItemCategory>(ItemCategory.FINISHED_GOOD);
   const [autoCreateMissingSku, setAutoCreateMissingSku] = useState(true);
@@ -98,6 +122,7 @@ export const DataUploader: React.FC<Props> = ({ data, onNavigate, onToast }) => 
       setError('Unsupported file format. Please upload an Excel (.xlsx, .xls, .xlsm, .xlsb), OpenDocument (.ods), or CSV (.csv) file.');
       return;
     }
+    if (targetTab === 'scan') return;
     try {
       if (targetTab === 'matrix') {
         const sheets = await parseProductionMatrixFile(file);
@@ -133,12 +158,15 @@ export const DataUploader: React.FC<Props> = ({ data, onNavigate, onToast }) => 
     setResultMsg(null);
     setError(null);
     setLastMatrixId(undefined);
-    if (next === 'matrix') {
+    if (next === 'matrix' || next === 'scan') {
       setParsed(null);
       setMapping({});
       if (rawFile && matrixSheets.length === 0) {
         setRawFile(null);
         if (inputRef.current) inputRef.current.value = '';
+      }
+      if (next === 'scan') {
+        setMatrixSheets([]);
       }
     } else {
       setMatrixSheets([]);
@@ -152,7 +180,7 @@ export const DataUploader: React.FC<Props> = ({ data, onNavigate, onToast }) => 
   };
 
   const handleSheetChange = (sheet: string) => {
-    if (!rawFile || tab === 'matrix') return;
+    if (!rawFile || tab === 'matrix' || tab === 'scan') return;
     loadFile(rawFile, sheet, tab);
   };
 
@@ -243,7 +271,7 @@ export const DataUploader: React.FC<Props> = ({ data, onNavigate, onToast }) => 
   }, [tab, stockPreview, poPreview, dispatchPreview]);
 
   const missingRequired = useMemo(() => {
-    if (tab === 'matrix') return [];
+    if (tab === 'matrix' || tab === 'scan') return [];
     const req = IMPORT_FIELDS[kind].filter((f) => f.required && !mapping[f.key]);
     if (tab === 'stock' && !mapping.sellerSkuCode && !mapping.sku && !mapping.name) {
       return [
@@ -255,7 +283,7 @@ export const DataUploader: React.FC<Props> = ({ data, onNavigate, onToast }) => 
   }, [tab, kind, mapping]);
 
   const handleImport = async () => {
-    if (!parsed || stats.valid === 0 || tab === 'matrix') return;
+    if (!parsed || stats.valid === 0 || tab === 'matrix' || tab === 'scan') return;
     setError(null);
     setImporting(true);
     try {
@@ -295,29 +323,31 @@ export const DataUploader: React.FC<Props> = ({ data, onNavigate, onToast }) => 
             Upload Data
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Import Excel (`.xlsx`, `.xls`) or CSV (`.csv`) files to bulk-update warehouse stock, online items, purchase orders, or dated dispatches.
+            Scan dispatch bill photos/PDFs for review, or import Excel (`.xlsx`, `.xls`) and CSV (`.csv`) files.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={handleDownloadTemplate}
-          className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white border border-slate-300 text-slate-800 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap shrink-0"
-        >
-          <Download className="w-3.5 h-3.5 text-emerald-700" />
-          Download{' '}
-          {tab === 'matrix'
-            ? 'PO Matrix'
-            : tab === 'stock'
-              ? 'Stock'
-              : tab === 'pos'
-                ? 'PO'
-                : 'Dispatch'}{' '}
-          Template (.xlsx)
-        </button>
+        {tab !== 'scan' && (
+          <button
+            type="button"
+            onClick={handleDownloadTemplate}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-white border border-slate-300 text-slate-800 rounded-md hover:bg-slate-50 cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <Download className="w-3.5 h-3.5 text-emerald-700" />
+            Download{' '}
+            {tab === 'matrix'
+              ? 'PO Matrix'
+              : tab === 'stock'
+                ? 'Stock'
+                : tab === 'pos'
+                  ? 'PO'
+                  : 'Dispatch'}{' '}
+            Template (.xlsx)
+          </button>
+        )}
       </div>
 
       {/* Mode Selector */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
         {KIND_TABS.map((t) => {
           const active = tab === t.id;
           return (
@@ -331,8 +361,9 @@ export const DataUploader: React.FC<Props> = ({ data, onNavigate, onToast }) => 
                   : 'bg-white border-slate-200 hover:border-slate-300'
               }`}
             >
-              <div className={`text-sm font-semibold ${active ? 'text-[#1D4ED8]' : 'text-slate-900'}`}>
-                {t.label}
+              <div className={`text-sm font-semibold flex items-center gap-1.5 ${active ? 'text-[#1D4ED8]' : 'text-slate-900'}`}>
+                {t.id === 'scan' && <ScanLine className="w-3.5 h-3.5 shrink-0" />}
+                <span>{t.label}</span>
               </div>
               <p className="text-xs text-slate-600 mt-1 leading-relaxed">{t.desc}</p>
             </button>
@@ -340,6 +371,14 @@ export const DataUploader: React.FC<Props> = ({ data, onNavigate, onToast }) => 
         })}
       </div>
 
+      {tab === 'scan' ? (
+        <DispatchBillScanner
+          productionSheets={productionSheets}
+          onNavigate={onNavigate}
+          onToast={onToast}
+        />
+      ) : (
+      <>
       {/* Import Options Bar */}
       <div className="bg-white border border-slate-200 rounded-lg px-4 py-3 flex flex-wrap items-center gap-5 text-xs">
         {tab === 'matrix' && (
@@ -1004,6 +1043,8 @@ export const DataUploader: React.FC<Props> = ({ data, onNavigate, onToast }) => 
             )}
           </div>
         </div>
+      )}
+      </>
       )}
     </div>
   );

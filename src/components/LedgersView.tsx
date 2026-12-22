@@ -30,6 +30,7 @@ interface LedgerProps {
   uid?: string;
   productionSheets?: ProductionSheet[];
   onNavigate?: (view: NavView) => void;
+  onOpenScanner?: () => void;
   initialSheetId?: string | null;
 }
 
@@ -693,6 +694,7 @@ export const ProductionLedger: React.FC<LedgerProps> = ({
   uid = '',
   productionSheets = [],
   onNavigate,
+  onOpenScanner,
   initialSheetId = null,
 }) => {
   const [section, setSection] = useState<'matrix' | 'batches'>(
@@ -812,6 +814,7 @@ export const ProductionLedger: React.FC<LedgerProps> = ({
           uid={uid}
           sheets={productionSheets}
           onNavigate={onNavigate}
+          onOpenScanner={onOpenScanner}
           onToast={onToast}
           readOnly={readOnly}
           initialSheetId={initialSheetId}

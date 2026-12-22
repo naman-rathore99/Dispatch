@@ -45,7 +45,7 @@ import {
   PurchaseOrdersLedger,
 } from './components/LedgersView';
 import { ExportCenter } from './components/ExportCenter';
-import { DataUploader } from './components/DataUploader';
+import { DataUploader, type UploadTab } from './components/DataUploader';
 import { InspectorDrawer } from './components/InspectorDrawer';
 import { ActionModals } from './components/ActionModals';
 import { ShareModal } from './components/ShareModal';
@@ -77,6 +77,7 @@ export default function App() {
   const [focusSheetId, setFocusSheetId] = useState<string | null>(null);
   const [dataReady, setDataReady] = useState(false);
   const [activeView, setActiveView] = useState<NavView>('stage');
+  const [uploadTab, setUploadTab] = useState<UploadTab | undefined>(undefined);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [selectedEntity, setSelectedEntity] = useState<SelectedEntity | null>(null);
@@ -288,6 +289,7 @@ export default function App() {
                   key={item.id}
                   type="button"
                   onClick={() => {
+                    if (item.id === 'upload') setUploadTab(undefined);
                     setActiveView(item.id);
                     setMobileNavOpen(false);
                   }}
@@ -582,13 +584,20 @@ export default function App() {
                 productionSheets={productionSheets}
                 onNavigate={(v) => {
                   setFocusSheetId(null);
+                  if (v === 'upload') setUploadTab('matrix');
                   setActiveView(v);
+                }}
+                onOpenScanner={() => {
+                  setUploadTab('scan');
+                  setActiveView('upload');
                 }}
                 initialSheetId={focusSheetId}
               />
             ) : activeView === 'upload' ? (
               <DataUploader
                 data={data}
+                productionSheets={productionSheets}
+                initialTab={uploadTab}
                 onNavigate={(v, matrixSheetId) => {
                   if (matrixSheetId) setFocusSheetId(matrixSheetId);
                   setActiveView(v);
