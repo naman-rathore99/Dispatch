@@ -152,66 +152,92 @@ const DISPATCH_SCHEMA = {
 const MATRIX_PDF_SCHEMA = {
   type: 'object',
   properties: {
+    documentTotalQty: {
+      type: 'number',
+      description: 'For a purchase order: the grand total quantity PRINTED on the document. 0 if none is printed.',
+    },
     tables: {
       type: 'array',
-      description: 'Every distinct PO / size-matrix table found in the PDF, in reading order.',
+      description: 'Every table, order item list, or tabular block found in the PDF. Extract ALL PO details, line items, size tables, dispatch bills, or item lists. Each distinct table = one output entry.',
       items: {
         type: 'object',
         properties: {
+          tableType: {
+            type: 'string',
+            enum: ['size_matrix', 'dispatch_bill', 'stock_report', 'purchase_order', 'other'],
+            description: 'Type of table. Use "purchase_order" for PO documents with item rows and quantities.',
+          },
           partyName: {
             type: 'string',
-            description: 'Company / buyer / party name for this table if printed (or the sheet heading company), else empty string.',
+            description: 'Customer / Buyer / Party / Supplier name found anywhere in the PDF.',
           },
           poNumber: {
             type: 'string',
-            description: 'PO number or label printed beside this table (e.g. 67, Priority). Keep it separate per table; never reuse another table PO for a different company.',
+            description: 'PO number / Order number / Purchase Order # / Reference number.',
           },
           articleName: {
             type: 'string',
-            description: 'Article / design / style name before the color (e.g. Titanium PLM). Empty string if the table only names a color.',
+            description: 'Article / Design / Style / Product name.',
           },
           color: {
             type: 'string',
-            description: 'Color / variant for this table (e.g. Black, Night Watch, Brown).',
+            description: 'Color / Variant name.',
+          },
+          orderLines: {
+            type: 'array',
+            description: 'Purchase orders only: one entry per ordered size line. Empty for all other table types.',
+            items: {
+              type: 'object',
+              properties: {
+                size: { type: 'string', description: 'Size exactly as printed, e.g. 39.' },
+                qty: { type: 'number', description: 'ORDERED quantity for this size (not rate, amount or tax).' },
+              },
+              required: ['size', 'qty'],
+            },
           },
           sizes: {
             type: 'array',
-            description: 'Size header labels in exact left-to-right order (e.g. ["6","7","8","9","10"] or ["36","37",...]).',
+            description: 'Size column headers (e.g. ["4", "5", "6", "7", "8", "9"] or ["39","40","41","42","43","44"]). If no sizes, list unique size names or leave empty.',
             items: { type: 'string' },
           },
           requiredQty: {
             type: 'array',
-            description: 'Required quantity row aligned 1:1 with sizes. Use 0 when blank.',
+            description: 'Required / ordered quantities per size matching sizes array.',
             items: { type: 'number' },
           },
           bills: {
             type: 'array',
-            description: 'Every dispatch/bill row of this table. Each row is a separate entry.',
+            description: 'Line items or rows of the table. Each item must have description/design, color, quantity, and optional size breakdown.',
             items: {
               type: 'object',
               properties: {
-                srNo: { type: 'number', description: 'Sr. No. printed on the row, or 0 if missing.' },
-                billNo: { type: 'string', description: 'Bill No. / invoice number printed on the row.' },
-                dispatchDate: {
-                  type: 'string',
-                  description: 'Dispatch date normalized to YYYY-MM-DD (e.g. 10-10-2026 -> 2026-10-10). Empty string if blank.',
-                },
+                srNo: { type: 'number', description: 'Serial number or item index.' },
+                billNo: { type: 'string', description: 'Bill / Invoice / PO / Item reference number.' },
+                dispatchDate: { type: 'string', description: 'Date normalized to YYYY-MM-DD.' },
                 qtyBySize: {
                   type: 'array',
-                  description: 'Quantities aligned 1:1 with sizes for this bill row. Use 0 for blank cells.',
+                  description: 'Quantities per size matching sizes array.',
                   items: { type: 'number' },
                 },
-                notes: { type: 'string', description: 'Any note printed on this row, else empty string.' },
+                itemName: { type: 'string', description: 'Product description or item name.' },
+                design: { type: 'string', description: 'Design or article code.' },
+                color: { type: 'string', description: 'Color name.' },
+                hsnCode: { type: 'string', description: 'HSN code.' },
+                qty: { type: 'number', description: 'Total quantity for this item/row.' },
+                unit: { type: 'string', description: 'Unit (PRS, PCS).' },
+                rate: { type: 'number', description: 'Rate per unit.' },
+                amount: { type: 'number', description: 'Total amount.' },
+                notes: { type: 'string', description: 'Notes or remarks.' },
               },
               required: ['srNo', 'billNo', 'dispatchDate', 'qtyBySize', 'notes'],
             },
           },
         },
-        required: ['partyName', 'poNumber', 'articleName', 'color', 'sizes', 'requiredQty', 'bills'],
+        required: ['tableType'],
       },
     },
   },
-  required: ['tables'],
+  required: ['documentTotalQty', 'tables'],
 };
 
 function cleanStr(val: unknown, maxLen: number): string {
@@ -405,21 +431,22 @@ app.post('/api/parse-matrix-pdf', async (req: Request, res: Response) => {
     const interaction = await createGeminiInteraction({
       store: false,
       system_instruction:
-        'You are a precise reader of factory dispatch size-matrix sheets. Read the PDF into separate PO tables without merging distinct companies, POs, colors, or articles. Side-by-side tables share a horizontal band and must be extracted as separate tables. Stacked tables (one below another) are also separate tables. For each table, read the title line to split Article and Color, and read the PO number/label printed on the right side of that same table. Never borrow a PO number or company from another table. Read sizes left-to-right from the size row, the Required row immediately below it, and each bill row. Align every quantity array exactly to the sizes array. Normalize dates like "10-10-2026" or "10/10/26" to YYYY-MM-DD; use today only if a row has no date and leave empty string if uncertain. Skip empty placeholder rows that have no bill number and zero quantities. Ignore Balance / Actual Balance summary rows. Keep numbers exact.',
+        'You are an expert at extracting tabular data from footwear/fashion industry documents. Extract ALL tables found in the PDF - purchase orders, dispatch bills, stock reports, size matrices, or any other tabular data. ' +
+        'CRITICAL: partyName is the BUYER/CUSTOMER (the company that issued the PO or received goods), NOT the supplier/seller. ' +
+        'For PURCHASE ORDERS: return one table per distinct article+color combination. Put EVERY ordered size line in orderLines as {size, qty}. Leave sizes, requiredQty, and bills empty. Ordered qty ≠ dispatched qty - never put ordered quantities in bills. ' +
+        'For DISPATCH BILLS/CHALLANS: fill sizes (column headers), requiredQty (required/ordered per size), and bills (each row with billNo, dispatchDate, qtyBySize matching sizes array). Leave orderLines empty. ' +
+        'For STOCK REPORTS/INVENTORY: extract itemName, design, color, hsnCode, qty, unit, rate, amount. Leave sizes/requiredQty/bills/orderLines empty if no size breakdown. ' +
+        'For ANY OTHER TABLE: extract what you can. At minimum provide tableType, partyName, poNumber. Other fields optional. ' +
+        'Handle multi-page tables, continued lines, and compact formats like "4/95,5/95,6/190" (size/qty). ' +
+        'NEVER invent numbers. Use empty string or 0 for missing data. Return EVERY table found - do not skip any tabular data.',
       input: [
-        {
-          type: 'document' as const,
-          mime_type: 'application/pdf' as const,
-          data,
-        },
+        { type: 'document' as const, mime_type: 'application/pdf' as const, data },
         {
           type: 'text' as const,
-          text: `Read this dispatch size-matrix PDF${fileName ? ` (file: ${fileName})` : ''} and extract every separate PO table into JSON matching the schema. Use the file name as a party hint only when a company/party is not printed. Each distinct PO must be its own table entry.`,
+          text: `Read this PDF${fileName ? ` (file: ${fileName})` : ''} and extract it into JSON matching the schema.`,
         },
       ],
-      generation_config: {
-        thinking_level: 'low',
-      },
+      generation_config: { thinking_level: 'low' },
       response_format: {
         type: 'text',
         mime_type: 'application/json',
@@ -430,7 +457,7 @@ app.post('/api/parse-matrix-pdf', async (req: Request, res: Response) => {
     const jsonText = interaction.output_text?.trim();
     if (!jsonText) {
       res.status(502).json({
-        error: 'Could not read any size-matrix tables from this PDF. Try a clearer PDF or upload Excel/CSV.',
+        error: 'Could not read any tables from this PDF. Try a clearer PDF or upload Excel/CSV.',
       });
       return;
     }
@@ -441,16 +468,47 @@ app.post('/api/parse-matrix-pdf', async (req: Request, res: Response) => {
       .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object'))
       .slice(0, 100)
       .map((raw) => {
+        const tableType = cleanStr(raw.tableType, 30) || 'size_matrix';
+        const header = {
+          tableType,
+          partyName: cleanStr(raw.partyName, 100),
+          poNumber: cleanStr(raw.poNumber, 40),
+          articleName: cleanStr(raw.articleName, 100),
+          color: cleanStr(raw.color, 60),
+        };
+
+        // Purchase orders: use orderLines to build sizes/requiredQty
+        const orderLines = (Array.isArray(raw.orderLines) ? raw.orderLines : [])
+          .map((l) => (l ?? {}) as Record<string, unknown>)
+          .map((l) => ({ size: cleanStr(l.size, 16), qty: cleanNum(l.qty) }))
+          .filter((l) => l.size && l.qty > 0);
+
+        if (orderLines.length > 0) {
+          const bySize = new Map<string, number>();
+          for (const l of orderLines) bySize.set(l.size, (bySize.get(l.size) || 0) + l.qty);
+          const poSizes = [...bySize.keys()].sort((x, y) => x.localeCompare(y, undefined, { numeric: true }));
+          return {
+            ...header,
+            tableType: 'purchase_order',
+            sizes: poSizes,
+            requiredQty: poSizes.map((sz) => bySize.get(sz) || 0),
+            bills: [],
+          };
+        }
+
+        // Dispatch bills / size matrices / stock reports: use sizes array
         const rawSizes = Array.isArray(raw.sizes) ? raw.sizes : [];
+        const sizeIndex: number[] = [];
         const seenSizes = new Set<string>();
         const sizes: string[] = [];
-        for (const s of rawSizes) {
+        for (const [col, s] of rawSizes.entries()) {
           const label = cleanStr(s, 16);
           if (!label) continue;
           const key = label.toUpperCase();
           if (seenSizes.has(key)) continue;
           seenSizes.add(key);
           sizes.push(label);
+          sizeIndex.push(col);
           if (sizes.length >= 30) break;
         }
 
@@ -463,7 +521,10 @@ app.post('/api/parse-matrix-pdf', async (req: Request, res: Response) => {
           .filter((b): b is Record<string, unknown> => Boolean(b && typeof b === 'object'))
           .map((b, idx) => {
             const rawQty = Array.isArray(b.qtyBySize) ? b.qtyBySize : [];
-            const qtyBySize = sizes.map((_s, i) => cleanNum(rawQty[i]));
+            const qtyBySize = sizes.map((_s, i) => {
+              const col = sizeIndex[i];
+              return cleanNum(col < rawQty.length ? rawQty[col] : 0);
+            });
             const rowTotal = Math.round(qtyBySize.reduce((sum, q) => sum + q, 0) * 1000) / 1000;
             const dateRaw = cleanStr(b.dispatchDate, 10);
             return {
@@ -478,20 +539,21 @@ app.post('/api/parse-matrix-pdf', async (req: Request, res: Response) => {
           .filter((b) => b.billNo.length > 0 || b.rowTotal > 0);
 
         return {
-          partyName: cleanStr(raw.partyName, 100),
-          poNumber: cleanStr(raw.poNumber, 40),
-          articleName: cleanStr(raw.articleName, 100),
-          color: cleanStr(raw.color, 60),
+          ...header,
           sizes,
           requiredQty,
           bills,
         };
       })
-      .filter((t) => t.sizes.length > 0 && Boolean(t.color || t.poNumber || t.bills.length > 0));
+      .filter((t) => {
+        // Keep tables that have meaningful data: sizes with color/po/bills, or purchase orders with sizes
+        if (t.tableType === 'purchase_order') return t.sizes.length > 0;
+        return t.sizes.length > 0 && Boolean(t.color || t.poNumber || t.bills.length > 0);
+      });
 
     if (tables.length === 0) {
       res.status(422).json({
-        error: 'No PO size-matrix tables were detected in this PDF. Make sure each table has Size columns and dispatch rows.',
+        error: 'No tables were detected in this PDF. Make sure the PDF contains tabular data (purchase orders, dispatch bills, size matrices, or stock reports).',
       });
       return;
     }
