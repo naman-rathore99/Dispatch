@@ -130,13 +130,8 @@ export const DataUploader: React.FC<Props> = ({
       );
       return;
     }
-    // PDFs can be uploaded in any tab - they route to matrix parser for size sheets
-    const effectiveTab: UploadTab = isPdf ? 'matrix' : targetTab;
-    if (effectiveTab !== tab) {
-      setTab(effectiveTab);
-      setParsed(null);
-      setMapping({});
-    }
+    // PDFs now process in the currently selected tab - no forced tab switch
+    const effectiveTab = targetTab;
     if (effectiveTab === 'matrix') {
       const maxBytes = isPdf ? 3 * 1024 * 1024 : 10 * 1024 * 1024;
       if (file.size > maxBytes) {
