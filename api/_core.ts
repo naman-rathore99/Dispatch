@@ -164,7 +164,7 @@ const MATRIX_PDF_SCHEMA = {
     },
     tables: {
       type: 'array',
-      description: 'Every table, order item list, or tabular block found in the PDF. Extract ALL PO details, line items, size tables, dispatch bills, stock reports, purchase orders, or item lists. Each distinct table = one output entry.',
+      description: 'Every table, order item list, or tabular block found in the PDF. Extract ALL PO details, line items, size tables, dispatch bills, or item lists. Each distinct table = one output entry.',
       items: {
         type: 'object',
         properties: {
@@ -451,19 +451,19 @@ export async function handleParseMatrixPdf(body: Record<string, unknown>): Promi
     const interaction = await createGeminiInteraction({
       store: false,
       system_instruction:
-        'You read footwear purchase orders (POs), dispatch sheets, stock reports, and any tabular document. Never invent or skip numbers. ' +
-        'partyName is the BUYER (the company that issued the PO), never the Supplier / "Bill from" company. ' +
-        'For a PURCHASE ORDER: return one table per distinct article + color. Put every ordered size line in orderLines as {size, qty}, and leave sizes, requiredQty and bills empty. ' +
-        'Ordered quantities are NOT dispatches, so never put them in bills. Differently written descriptions (for example "41LZ-BLACK" and "41LZ, NIGHT WATCH") are different tables. Lines may be out of size order or continue on the next page. ' +
-        'A compact split such as "4/95,5/95,6/190" means size/quantity. ' +
-        'For a DISPATCH SHEET: fill sizes, requiredQty and bills, keeping every array in the same order as sizes, and leave orderLines empty. ' +
-        'For STOCK REPORTS and OTHER tables: extract all rows with available fields (itemName, design, color, hsnCode, qty, unit, rate, amount). ' +
-        'Extract ALL tabular data found in the PDF regardless of layout. If a table has no size columns, leave sizes/requiredQty empty and put data in bills with available fields.',
+        'You are an expert at extracting tabular data from footwear/fashion industry documents. Extract ALL tables found in the PDF - purchase orders, dispatch bills, stock reports, size matrices, or any other tabular data. ' +
+        'CRITICAL: partyName is the BUYER/CUSTOMER (the company that issued the PO or received goods), NOT the supplier/seller. ' +
+        'For PURCHASE ORDERS: return one table per distinct article+color combination. Put EVERY ordered size line in orderLines as {size, qty}. Leave sizes, requiredQty, and bills empty. Ordered qty ≠ dispatched qty - never put ordered quantities in bills. ' +
+        'For DISPATCH BILLS/CHALLANS: fill sizes (column headers), requiredQty (required/ordered per size), and bills (each row with billNo, dispatchDate, qtyBySize matching sizes array). Leave orderLines empty. ' +
+        'For STOCK REPORTS/INVENTORY: extract itemName, design, color, hsnCode, qty, unit, rate, amount. Leave sizes/requiredQty/bills/orderLines empty if no size breakdown. ' +
+        'For ANY OTHER TABLE: extract what you can. At minimum provide tableType, partyName, poNumber. Other fields optional. ' +
+        'Handle multi-page tables, continued lines, and compact formats like "4/95,5/95,6/190" (size/qty). ' +
+        'NEVER invent numbers. Use empty string or 0 for missing data. Return EVERY table found - do not skip any tabular data.',
       input: [
         { type: 'document' as const, mime_type: 'application/pdf' as const, data },
         {
           type: 'text' as const,
-          text: `Read this PDF${fileName ? ` (file: ${fileName})` : ''} and extract ALL tabular data into JSON matching the schema. Return every table found.`,
+          text: `Read this PDF${fileName ? ` (file: ${fileName})` : ''} and extract it into JSON matching the schema.`,
         },
       ],
       generation_config: { thinking_level: 'low' },
@@ -573,7 +573,7 @@ export async function handleParseMatrixPdf(body: Record<string, unknown>): Promi
     if (tables.length === 0) {
       return {
         status: 422,
-        body: { error: 'No tabular data detected in this PDF. Make sure the PDF contains tables with column headers and data rows.' },
+        body: { error: 'No tabular data detected in this PDF. The document may be scanned/image-based, password-protected, or not contain recognizable tables. Try uploading as Excel/CSV instead, or ensure the PDF has selectable text tables.' },
       };
     }
     const printed = cleanNum(parsed.documentTotalQty);
