@@ -376,19 +376,21 @@ export const FlowOverview: React.FC<Props> = ({
     }
 
     // Group sheets by Party + PO so each party and separate PO stays one clear card
-    const regularGroups = new Map<string, ProductionSheet[]>();
-    const dispatchGroups = new Map<string, ProductionSheet[]>();
+    // Merge regular PO sheets and dispatch-only sheets under same PO+Party key
+    const allGroups = new Map<string, ProductionSheet[]>();
 
     for (const s of productionSheets) {
       const key = dispatchGroupKey(s.poNumber, s.partyName);
-      const bucket = isDispatchOnlySheet(s) ? dispatchGroups : regularGroups;
-      const existing = bucket.get(key) || [];
+      const existing = allGroups.get(key) || [];
       existing.push(s);
-      bucket.set(key, existing);
+      allGroups.set(key, existing);
     }
 
-    // Add grouped regular PO sheets (Party -> separate PO with every color listed inside)
-    for (const [groupKey, group] of regularGroups) {
+    // Add grouped PO sheets (Party -> separate PO with every color listed inside)
+    // Includes both regular PO sheets and dispatch-only sheets merged together
+    for (const [groupKey, group] of allGroups) {
+      const isDispatchGroup = group.every((s) => isDispatchOnlySheet(s));
+      const isMixedGroup = group.some((s) => isDispatchOnlySheet(s)) && group.some((s) => !isDispatchOnlySheet(s));
       const first = group[0];
       const partyLabel = (first.partyName || '').trim() || 'Unassigned Party';
       const poRaw = first.poNumber.trim();
@@ -451,74 +453,6 @@ export const FlowOverview: React.FC<Props> = ({
         dateStr: '',
         sortQty: dispatched,
         groupItems,
-      });
-    }
-
-    // Add grouped dispatch-only sheets
-    for (const [groupKey, group] of dispatchGroups) {
-      const first = group[0];
-      const totalDispatched = Math.round(group.reduce((sum, s) => sum + s.dispatchedTotal, 0) * 100) / 100;
-      const totalEntries = group.reduce((sum, s) => sum + s.entryCount, 0);
-      const partyLabel = (first.partyName || '').trim() || 'Unassigned Party';
-      const titleCode =
-        group.length === 1
-          ? (first.articleName || '').trim()
-            ? `${(first.articleName || '').trim()} · ${first.color}`
-            : first.color
-          : Array.from(
-              new Set(
-                group.map((s) => (s.articleName || '').trim() || s.color).filter(Boolean),
-              ),
-            ).join(' · ');
-      const groupItems = group.map((s) => {
-        const art = (s.articleName || '').trim();
-        return {
-          id: s.id,
-          label: art ? `${art} · ${s.color}` : s.color,
-          qty: s.dispatchedTotal,
-        };
-      });
-      const dispatchMeta: NonNullable<FlowRow['dispatchMeta']> = {};
-      for (const s of group) {
-        const m = parseDispatchMeta(s.notes || '');
-        if (!dispatchMeta.totalText && m.totalText) dispatchMeta.totalText = m.totalText;
-        if (!dispatchMeta.taxText && m.taxText) dispatchMeta.taxText = m.taxText;
-        if (!dispatchMeta.eWayBillNo && m.eWayBillNo) dispatchMeta.eWayBillNo = m.eWayBillNo;
-        if (!dispatchMeta.packages && m.packages) dispatchMeta.packages = m.packages;
-        if (!dispatchMeta.supplierName && m.supplierName) dispatchMeta.supplierName = m.supplierName;
-        if (!dispatchMeta.poDate && m.poDate) dispatchMeta.poDate = m.poDate;
-      }
-      const secondaryLabel =
-        group.length > 1
-          ? `${group.length} items`
-          : `${totalEntries} ${totalEntries === 1 ? 'bill' : 'bills'}`;
-      rows.push({
-        key: `group:${groupKey}`,
-        stage: 'dispatches',
-        stageLabel: 'Dispatches',
-        entityType: 'sheet',
-        entityId: first.id,
-        sku: titleCode,
-        name: partyLabel,
-        refCode: /^(\d|po[\s#-])/i.test(first.poNumber.trim())
-          ? `PO ${first.poNumber.trim().replace(/^po[\s#-]+/i, '')}`
-          : first.poNumber.trim(),
-        secondary: secondaryLabel,
-        totalQty: totalDispatched,
-        doneQty: totalDispatched,
-        leftQty: 0,
-        unit: 'PRS',
-        progressPct: null,
-        statusLabel: 'Dispatched',
-        statusTone: 'blue',
-        isAlert: false,
-        isOverdue: false,
-        isDone: true,
-        isActive: false,
-        dateStr: '',
-        sortQty: totalDispatched,
-        groupItems,
-        dispatchMeta,
       });
     }
 

@@ -64,7 +64,7 @@ const KIND_TABS: { id: UploadTab; label: string; desc: string }[] = [
   {
     id: 'matrix',
     label: 'Dispatch Size Sheets',
-    desc: 'Upload Party dispatch sheets (.xlsx / .xls / .csv / .ods / .pdf) organized as Party → PO → Color. Auto-detects stacked and side-by-side PO tables.',
+    desc: 'Upload Party dispatch sheets (.xlsx / .xls / .csv / .ods / .pdf) organized as Party → PO → Color. Auto-detects stacked and side-by-side PO tables. PDFs auto-route here from any tab.',
   },
   {
     id: 'stock',
@@ -130,8 +130,7 @@ export const DataUploader: React.FC<Props> = ({
       );
       return;
     }
-    // PDFs are always handled by the Dispatch Size Sheets matrix reader (Google Gemini),
-    // even when dropped while another import tab is open.
+    // PDFs can be uploaded in any tab - they route to matrix parser for size sheets
     const effectiveTab: UploadTab = isPdf ? 'matrix' : targetTab;
     if (effectiveTab !== tab) {
       setTab(effectiveTab);
