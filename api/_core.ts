@@ -160,73 +160,70 @@ const MATRIX_PDF_SCHEMA = {
   properties: {
     tables: {
       type: 'array',
-      description: 'Every distinct table found in the PDF, in reading order. Tables can be: PO size-matrices (Party -> PO -> Color with size columns), dispatch bills/invoices (line items with size breakdowns), stock reports, purchase orders, or any structured tabular data.',
+      description: 'Every table, order item list, or tabular block found in the PDF. Extract ALL PO details, line items, size tables, dispatch bills, or item lists. Each distinct table = one output entry.',
       items: {
         type: 'object',
         properties: {
           tableType: {
             type: 'string',
             enum: ['size_matrix', 'dispatch_bill', 'stock_report', 'purchase_order', 'other'],
-            description: 'Type of table detected.',
+            description: 'Type of table. Use "purchase_order" for PO documents with item rows and quantities.',
           },
           partyName: {
             type: 'string',
-            description: 'Company / buyer / party / supplier name for this table if printed, else empty string.',
+            description: 'Customer / Buyer / Party / Supplier name found anywhere in the PDF.',
           },
           poNumber: {
             type: 'string',
-            description: 'PO number, invoice number, reference number, or label printed on this table. Empty if not found.',
+            description: 'PO number / Order number / Purchase Order # / Reference number.',
           },
           articleName: {
             type: 'string',
-            description: 'Article / design / style / product name. Empty if not applicable.',
+            description: 'Article / Design / Style / Product name.',
           },
           color: {
             type: 'string',
-            description: 'Color / variant / size category for this table. Empty if not applicable.',
+            description: 'Color / Variant name.',
           },
           sizes: {
             type: 'array',
-            description: 'Column header labels in exact left-to-right order (e.g. size labels ["6","7","8"], dates, or other column names). Empty if no column headers.',
+            description: 'Size column headers (e.g. ["4", "5", "6", "7", "8", "9"] or ["39","40","41","42","43","44"]). If no sizes, list unique size names or leave empty.',
             items: { type: 'string' },
           },
           requiredQty: {
             type: 'array',
-            description: 'First data row (e.g. required quantities) aligned 1:1 with sizes/columns. Use 0 when blank. Empty if not a size-matrix table.',
+            description: 'Required / ordered quantities per size matching sizes array.',
             items: { type: 'number' },
           },
           bills: {
             type: 'array',
-            description: 'Data rows of this table. Each row is a separate entry (bill row, line item, stock entry, etc.).',
+            description: 'Line items or rows of the table. Each item must have description/design, color, quantity, and optional size breakdown.',
             items: {
               type: 'object',
               properties: {
-                srNo: { type: 'number', description: 'Row number / Sr. No. printed, or 0 if missing.' },
-                billNo: { type: 'string', description: 'Bill No. / invoice number / reference printed on the row.' },
-                dispatchDate: {
-                  type: 'string',
-                  description: 'Date on this row normalized to YYYY-MM-DD. Empty if blank or not a date column.',
-                },
+                srNo: { type: 'number', description: 'Serial number or item index.' },
+                billNo: { type: 'string', description: 'Bill / Invoice / PO / Item reference number.' },
+                dispatchDate: { type: 'string', description: 'Date normalized to YYYY-MM-DD.' },
                 qtyBySize: {
                   type: 'array',
-                  description: 'Quantities aligned 1:1 with sizes/columns for this row. Use 0 for blank cells. Empty if not a size-matrix row.',
+                  description: 'Quantities per size matching sizes array.',
                   items: { type: 'number' },
                 },
-                itemName: { type: 'string', description: 'Product/item description on this row.' },
-                design: { type: 'string', description: 'Design/Article/Style code on this row.' },
-                color: { type: 'string', description: 'Color on this row.' },
-                hsnCode: { type: 'string', description: 'HSN/SAC code on this row.' },
-                qty: { type: 'number', description: 'Total quantity for this row.' },
-                unit: { type: 'string', description: 'Unit of measure (PRS, PCS, etc.).' },
+                itemName: { type: 'string', description: 'Product description or item name.' },
+                design: { type: 'string', description: 'Design or article code.' },
+                color: { type: 'string', description: 'Color name.' },
+                hsnCode: { type: 'string', description: 'HSN code.' },
+                qty: { type: 'number', description: 'Total quantity for this item/row.' },
+                unit: { type: 'string', description: 'Unit (PRS, PCS).' },
                 rate: { type: 'number', description: 'Rate per unit.' },
-                amount: { type: 'number', description: 'Line amount.' },
-                notes: { type: 'string', description: 'Any note printed on this row.' },
+                amount: { type: 'number', description: 'Total amount.' },
+                notes: { type: 'string', description: 'Notes or remarks.' },
               },
-              required: ['srNo', 'billNo', 'dispatchDate', 'qtyBySize', 'notes', 'itemName', 'design', 'color', 'hsnCode', 'qty', 'unit', 'rate', 'amount'],
+              required: ['srNo', 'billNo', 'dispatchDate', 'qtyBySize', 'notes'],
             },
           },
         },
-        required: ['tableType', 'partyName', 'poNumber', 'articleName', 'color', 'sizes', 'requiredQty', 'bills'],
+        required: ['tableType'],
       },
     },
   },
@@ -438,12 +435,12 @@ export async function handleParseMatrixPdf(body: Record<string, unknown>): Promi
     const interaction = await createGeminiInteraction({
       store: false,
       system_instruction:
-        'You are a precise reader of production and dispatch documents. Extract ALL tabular data from the PDF as separate tables. Each table may represent: a PO size-matrix (with size columns and required/dispatched quantities), a dispatch bill/invoice (with line items and size breakdowns), a stock report, or any structured table. For EACH distinct table found: identify the party/company name, PO/reference number, article/design name, color/variant. Read column headers (sizes, dates, or other labels) left-to-right. Read all data rows aligning quantities to columns. Normalize dates to YYYY-MM-DD. Skip summary/total rows. Keep numbers exact. Output every table separately - do not merge tables from different parties, POs, or articles.',
+        'You are an expert document parser for footwear, apparel, and manufacturing purchase orders and dispatch bills. Extract ALL tabular data from the PDF. If the PDF is a Purchase Order (PO) containing item rows, sizes, and quantities, construct a clean size-matrix table or bill rows with sizes and quantities so every item is fully extracted. Identify partyName, poNumber, articleName, color, size columns (sizes), required quantities, and item rows (bills). NEVER skip items or quantities. If sizes are not in columns, list them from the row data. Return every distinct table found.',
       input: [
         { type: 'document' as const, mime_type: 'application/pdf' as const, data },
         {
           type: 'text' as const,
-          text: `Read this PDF${fileName ? ` (file: ${fileName})` : ''} and extract every distinct table into JSON matching the schema. Tables may be: PO size-matrices (Party → PO → Color with size columns), dispatch bills/invoices (line items with size breakdowns), stock reports, or any tabular data. Each distinct table = one output entry. Use file name as party hint only when company not printed.`,
+          text: `Read this PDF${fileName ? ` (file: ${fileName})` : ''} and extract every distinct table into JSON matching the schema. Tables may be: PO size-matrices (Party → PO → Color with size columns), dispatch bills/invoices (line items with size breakdowns), stock reports, purchase orders with item rows, or any tabular data. Each distinct table = one output entry. Extract all item rows, sizes, quantities, party names, PO numbers, design codes, colors. Do not skip any data.`,
         },
       ],
       generation_config: { thinking_level: 'low' },
