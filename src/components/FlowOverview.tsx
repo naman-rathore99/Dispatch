@@ -425,10 +425,20 @@ export const FlowOverview: React.FC<Props> = ({
           sub: `${s.entryCount} ${s.entryCount === 1 ? 'bill' : 'bills'}`,
         };
       });
+      const stage = isDispatchGroup ? 'dispatches' : 'sheets';
+      const stageLabel = isDispatchGroup ? 'Dispatches' : 'PO Size Sheets';
+      const statusTone = hasExtra ? 'red' : isDone ? 'nominal' : isDispatchGroup ? 'teal' : 'blue';
+      const statusLabel = hasExtra
+        ? `Extra -${formatNum(extra)}`
+        : isDone
+          ? 'Completed'
+          : isDispatchGroup
+            ? 'Logged'
+            : 'Active';
       rows.push({
         key: `sheetgroup:${groupKey}`,
-        stage: 'sheets',
-        stageLabel: 'PO Size Sheets',
+        stage,
+        stageLabel,
         entityType: 'sheet',
         entityId: first.id,
         sku,
@@ -440,12 +450,8 @@ export const FlowOverview: React.FC<Props> = ({
         leftQty: pending,
         unit: 'PRS',
         progressPct: pct,
-        statusLabel: hasExtra
-          ? `Extra -${formatNum(extra)}`
-          : isDone
-            ? 'Completed'
-            : 'Active',
-        statusTone: hasExtra ? 'red' : isDone ? 'nominal' : 'blue',
+        statusLabel,
+        statusTone,
         isAlert: hasExtra,
         isOverdue: false,
         isDone,
