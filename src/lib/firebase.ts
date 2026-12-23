@@ -1,11 +1,13 @@
 import { initializeApp } from 'firebase/app';
 import {
+  browserPopupRedirectResolver,
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
   signInWithPopup,
   signInWithRedirect,
   signOut,
+  type Auth,
 } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
@@ -109,12 +111,41 @@ function consumeGoogleRedirectIntent(): boolean {
   }
 }
 
+// Firebase loads Google's iframe/gapi helpers lazily before calling window.open.
+// On a cold page that delay can exceed the browser's user-activation window and
+// make signInWithPopup throw auth/popup-blocked. Warm the resolver on mount so
+// the popup opens immediately when the user clicks.
+let prewarmPromise: Promise<unknown> | null = null;
+
+export function prewarmGoogleSignIn(): Promise<unknown> {
+  if (!prewarmPromise) {
+    const resolver = browserPopupRedirectResolver as unknown as {
+      _initialize(auth: Auth): Promise<unknown>;
+    };
+    prewarmPromise = resolver._initialize(auth).catch((err) => {
+      prewarmPromise = null;
+      console.warn('Could not prewarm Google sign-in:', err);
+    });
+  }
+  return prewarmPromise;
+}
+
 export async function signInWithGoogle() {
   try {
     return await signInWithPopup(auth, googleProvider);
   } catch (err: unknown) {
     const code = (err as { code?: string }).code;
     if (code === 'auth/popup-blocked') {
+      // If the popup was blocked because Firebase helpers were still warming up,
+      // wait for the prewarm and retry the popup while the click is still fresh.
+      try {
+        await prewarmGoogleSignIn();
+        return await signInWithPopup(auth, googleProvider);
+      } catch (retryErr: unknown) {
+        if ((retryErr as { code?: string }).code !== 'auth/popup-blocked') {
+          throw retryErr;
+        }
+      }
       markGoogleRedirectIntent();
       return signInWithRedirect(auth, googleProvider);
     }

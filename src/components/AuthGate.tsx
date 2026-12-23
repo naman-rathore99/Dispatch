@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ArrowRight, Boxes, Clock, FileSpreadsheet, Layers } from 'lucide-react';
 import {
   hasPendingGoogleRedirect,
+  prewarmGoogleSignIn,
   resolveGoogleRedirect,
   signInWithGoogle,
 } from '../lib/firebase';
@@ -12,11 +13,17 @@ export const AuthGate: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!hasPendingGoogleRedirect()) {
+      void prewarmGoogleSignIn();
+    }
     resolveGoogleRedirect()
       .catch((err) => {
         setError(err instanceof Error ? err.message : 'Unable to complete Google sign-in.');
       })
-      .finally(() => setCheckingRedirect(false));
+      .finally(() => {
+        setCheckingRedirect(false);
+        void prewarmGoogleSignIn();
+      });
   }, []);
 
   const handleSignIn = async () => {
