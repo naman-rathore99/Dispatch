@@ -158,9 +158,13 @@ const DISPATCH_SCHEMA = {
 const MATRIX_PDF_SCHEMA = {
   type: 'object',
   properties: {
+    documentTotalQty: {
+      type: 'number',
+      description: 'For a purchase order: the grand total quantity PRINTED on the document. 0 if none is printed.',
+    },
     tables: {
       type: 'array',
-      description: 'Every table, order item list, or tabular block found in the PDF. Extract ALL PO details, line items, size tables, dispatch bills, or item lists. Each distinct table = one output entry.',
+      description: 'Every table, order item list, or tabular block found in the PDF. Extract ALL PO details, line items, size tables, dispatch bills, stock reports, purchase orders, or item lists. Each distinct table = one output entry.',
       items: {
         type: 'object',
         properties: {
@@ -184,6 +188,18 @@ const MATRIX_PDF_SCHEMA = {
           color: {
             type: 'string',
             description: 'Color / Variant name.',
+          },
+          orderLines: {
+            type: 'array',
+            description: 'Purchase orders only: one entry per ordered size line. Empty for all other table types.',
+            items: {
+              type: 'object',
+              properties: {
+                size: { type: 'string', description: 'Size exactly as printed, e.g. 39.' },
+                qty: { type: 'number', description: 'ORDERED quantity for this size (not rate, amount or tax).' },
+              },
+              required: ['size', 'qty'],
+            },
           },
           sizes: {
             type: 'array',
@@ -227,7 +243,7 @@ const MATRIX_PDF_SCHEMA = {
       },
     },
   },
-  required: ['tables'],
+  required: ['documentTotalQty', 'tables'],
 };
 
 function cleanStr(val: unknown, maxLen: number): string {
@@ -435,12 +451,19 @@ export async function handleParseMatrixPdf(body: Record<string, unknown>): Promi
     const interaction = await createGeminiInteraction({
       store: false,
       system_instruction:
-        'You are an expert document parser for footwear, apparel, and manufacturing purchase orders and dispatch bills. Extract ALL tabular data from the PDF. If the PDF is a Purchase Order (PO) containing item rows, sizes, and quantities, construct a clean size-matrix table or bill rows with sizes and quantities so every item is fully extracted. Identify partyName, poNumber, articleName, color, size columns (sizes), required quantities, and item rows (bills). NEVER skip items or quantities. If sizes are not in columns, list them from the row data. Return every distinct table found.',
+        'You read footwear purchase orders (POs), dispatch sheets, stock reports, and any tabular document. Never invent or skip numbers. ' +
+        'partyName is the BUYER (the company that issued the PO), never the Supplier / "Bill from" company. ' +
+        'For a PURCHASE ORDER: return one table per distinct article + color. Put every ordered size line in orderLines as {size, qty}, and leave sizes, requiredQty and bills empty. ' +
+        'Ordered quantities are NOT dispatches, so never put them in bills. Differently written descriptions (for example "41LZ-BLACK" and "41LZ, NIGHT WATCH") are different tables. Lines may be out of size order or continue on the next page. ' +
+        'A compact split such as "4/95,5/95,6/190" means size/quantity. ' +
+        'For a DISPATCH SHEET: fill sizes, requiredQty and bills, keeping every array in the same order as sizes, and leave orderLines empty. ' +
+        'For STOCK REPORTS and OTHER tables: extract all rows with available fields (itemName, design, color, hsnCode, qty, unit, rate, amount). ' +
+        'Extract ALL tabular data found in the PDF regardless of layout. If a table has no size columns, leave sizes/requiredQty empty and put data in bills with available fields.',
       input: [
         { type: 'document' as const, mime_type: 'application/pdf' as const, data },
         {
           type: 'text' as const,
-          text: `Read this PDF${fileName ? ` (file: ${fileName})` : ''} and extract every distinct table into JSON matching the schema. Tables may be: PO size-matrices (Party → PO → Color with size columns), dispatch bills/invoices (line items with size breakdowns), stock reports, purchase orders with item rows, or any tabular data. Each distinct table = one output entry. Extract all item rows, sizes, quantities, party names, PO numbers, design codes, colors. Do not skip any data.`,
+          text: `Read this PDF${fileName ? ` (file: ${fileName})` : ''} and extract ALL tabular data into JSON matching the schema. Return every table found.`,
         },
       ],
       generation_config: { thinking_level: 'low' },
@@ -467,20 +490,48 @@ export async function handleParseMatrixPdf(body: Record<string, unknown>): Promi
       .map((raw) => {
         const tableType = cleanStr(raw.tableType, 30) || 'size_matrix';
         const rawSizes = Array.isArray(raw.sizes) ? raw.sizes : [];
+        const orderLines = (Array.isArray(raw.orderLines) ? raw.orderLines : [])
+          .map((l) => (l ?? {}) as Record<string, unknown>)
+          .map((l) => ({ size: cleanStr(l.size, 16), qty: cleanNum(l.qty) }))
+          .filter((l) => l.size && l.qty > 0);
+        const header = {
+          tableType,
+          partyName: cleanStr(raw.partyName, 100),
+          poNumber: cleanStr(raw.poNumber, 40),
+          articleName: cleanStr(raw.articleName, 100),
+          color: cleanStr(raw.color, 60),
+        };
+
+        // Purchase orders: build the size table here, so quantities are "Required", never "Sent".
+        if (orderLines.length > 0) {
+          const bySize = new Map<string, number>();
+          for (const l of orderLines) bySize.set(l.size, (bySize.get(l.size) || 0) + l.qty);
+          const poSizes = [...bySize.keys()].sort((x, y) => x.localeCompare(y, undefined, { numeric: true }));
+          return {
+            ...header,
+            tableType: 'purchase_order',
+            sizes: poSizes,
+            requiredQty: poSizes.map((sz) => bySize.get(sz) || 0),
+            bills: [],
+          };
+        }
+
+        const sizeIndex: number[] = []; // original column of each kept size
         const seenSizes = new Set<string>();
         const sizes: string[] = [];
-        for (const s of rawSizes) {
+        for (const [col, s] of rawSizes.entries()) {
           const label = cleanStr(s, 16);
           if (!label) continue;
           const key = label.toUpperCase();
           if (seenSizes.has(key)) continue;
           seenSizes.add(key);
           sizes.push(label);
+          sizeIndex.push(col);
           if (sizes.length >= 30) break;
         }
 
         const rawReq = Array.isArray(raw.requiredQty) ? raw.requiredQty : [];
-        const requiredQty = sizes.map((_s, i) => cleanNum(rawReq[i]));
+        const requiredQty = sizeIndex.map((i) => cleanNum(rawReq[i]));
 
         const rawBills = Array.isArray(raw.bills) ? raw.bills : [];
         const bills = rawBills
@@ -488,7 +539,7 @@ export async function handleParseMatrixPdf(body: Record<string, unknown>): Promi
           .filter((b): b is Record<string, unknown> => Boolean(b && typeof b === 'object'))
           .map((b, idx) => {
             const rawQty = Array.isArray(b.qtyBySize) ? b.qtyBySize : [];
-            const qtyBySize = sizes.map((_s, i) => cleanNum(rawQty[i]));
+            const qtyBySize = sizeIndex.map((i) => cleanNum(rawQty[i]));
             const rowTotal = Math.round(qtyBySize.reduce((sum, q) => sum + q, 0) * 1000) / 1000;
             const dateRaw = cleanStr(b.dispatchDate, 10);
             return {
@@ -511,11 +562,7 @@ export async function handleParseMatrixPdf(body: Record<string, unknown>): Promi
           .filter((b) => b.billNo.length > 0 || b.rowTotal > 0 || b.qty > 0);
 
         return {
-          tableType,
-          partyName: cleanStr(raw.partyName, 100),
-          poNumber: cleanStr(raw.poNumber, 40),
-          articleName: cleanStr(raw.articleName, 100),
-          color: cleanStr(raw.color, 60),
+          ...header,
           sizes,
           requiredQty,
           bills,
@@ -526,7 +573,17 @@ export async function handleParseMatrixPdf(body: Record<string, unknown>): Promi
     if (tables.length === 0) {
       return {
         status: 422,
-        body: { error: 'No tables were detected in this PDF. Make sure the PDF contains tabular data with column headers and data rows.' },
+        body: { error: 'No tabular data detected in this PDF. Make sure the PDF contains tables with column headers and data rows.' },
+      };
+    }
+    const printed = cleanNum(parsed.documentTotalQty);
+    const read = tables
+      .filter((t) => t.tableType === 'purchase_order')
+      .reduce((sum, t) => sum + t.requiredQty.reduce((a, q) => a + q, 0), 0);
+    if (printed > 0 && read > 0 && Math.abs(printed - read) > 0.001) {
+      return {
+        status: 422,
+        body: { error: `Read ${read} units but the PO prints a total of ${printed}. Nothing was imported; please retry.` },
       };
     }
     return { status: 200, body: { tables } };
