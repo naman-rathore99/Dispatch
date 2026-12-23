@@ -81,12 +81,41 @@ export async function testConnection(): Promise<boolean> {
   }
 }
 
+const GOOGLE_REDIRECT_INTENT_KEY = 'flowledger:googleRedirectPending';
+
+function markGoogleRedirectIntent() {
+  try {
+    sessionStorage.setItem(GOOGLE_REDIRECT_INTENT_KEY, '1');
+  } catch {
+    // Storage may be unavailable in restricted contexts; the redirect still runs.
+  }
+}
+
+export function hasPendingGoogleRedirect(): boolean {
+  try {
+    return sessionStorage.getItem(GOOGLE_REDIRECT_INTENT_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function consumeGoogleRedirectIntent(): boolean {
+  try {
+    const pending = sessionStorage.getItem(GOOGLE_REDIRECT_INTENT_KEY) === '1';
+    sessionStorage.removeItem(GOOGLE_REDIRECT_INTENT_KEY);
+    return pending;
+  } catch {
+    return false;
+  }
+}
+
 export async function signInWithGoogle() {
   try {
     return await signInWithPopup(auth, googleProvider);
   } catch (err: unknown) {
     const code = (err as { code?: string }).code;
     if (code === 'auth/popup-blocked') {
+      markGoogleRedirectIntent();
       return signInWithRedirect(auth, googleProvider);
     }
     throw err;
@@ -94,7 +123,14 @@ export async function signInWithGoogle() {
 }
 
 export async function resolveGoogleRedirect() {
-  return getRedirectResult(auth);
+  const expectedRedirect = consumeGoogleRedirectIntent();
+  const result = await getRedirectResult(auth);
+  if (!result && expectedRedirect) {
+    throw new Error(
+      'Google sign-in returned without creating a session. A browser extension or privacy setting is likely blocking Firebase auth storage. Disable popup/cookie blockers for this site or try a clean Chrome window.',
+    );
+  }
+  return result;
 }
 
 export async function signOutUser() {

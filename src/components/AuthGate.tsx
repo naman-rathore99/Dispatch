@@ -1,15 +1,22 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowRight, Boxes, Clock, FileSpreadsheet, Layers } from 'lucide-react';
-import { resolveGoogleRedirect, signInWithGoogle } from '../lib/firebase';
+import {
+  hasPendingGoogleRedirect,
+  resolveGoogleRedirect,
+  signInWithGoogle,
+} from '../lib/firebase';
 
 export const AuthGate: React.FC = () => {
+  const [checkingRedirect, setCheckingRedirect] = useState(hasPendingGoogleRedirect);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    resolveGoogleRedirect().catch((err) => {
-      setError(err instanceof Error ? err.message : 'Unable to complete Google sign-in.');
-    });
+    resolveGoogleRedirect()
+      .catch((err) => {
+        setError(err instanceof Error ? err.message : 'Unable to complete Google sign-in.');
+      })
+      .finally(() => setCheckingRedirect(false));
   }, []);
 
   const handleSignIn = async () => {
@@ -18,13 +25,23 @@ export const AuthGate: React.FC = () => {
     try {
       await signInWithGoogle();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to sign in with Google.';
-      if (!msg.includes('popup-closed-by-user')) {
-        setError(msg);
+      const code = (err as { code?: string }).code;
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setError('Sign-in window closed before it finished. Please try again.');
+      } else {
+        setError(err instanceof Error ? err.message : 'Unable to sign in with Google.');
       }
       setLoading(false);
     }
   };
+
+  if (checkingRedirect) {
+    return (
+      <div className="min-h-screen bg-[#F1F5F9] flex items-center justify-center">
+        <div className="text-sm font-medium text-slate-600">Completing Google sign-in...</div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#F1F5F9] flex flex-col">
