@@ -1,10 +1,16 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ArrowRight, Boxes, Clock, FileSpreadsheet, Layers } from 'lucide-react';
-import { signInWithGoogle } from '../lib/firebase';
+import { resolveGoogleRedirect, signInWithGoogle } from '../lib/firebase';
 
 export const AuthGate: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    resolveGoogleRedirect().catch((err) => {
+      setError(err instanceof Error ? err.message : 'Unable to complete Google sign-in.');
+    });
+  }, []);
 
   const handleSignIn = async () => {
     setError(null);

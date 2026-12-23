@@ -1,5 +1,12 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, signInWithPopup, signOut } from 'firebase/auth';
+import {
+  getAuth,
+  getRedirectResult,
+  GoogleAuthProvider,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+} from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -70,13 +77,24 @@ export async function testConnection(): Promise<boolean> {
       console.error('Please check your Firebase configuration.');
       return false;
     }
-    // Permission denied is expected on the probe doc; connection itself succeeded.
     return true;
   }
 }
 
 export async function signInWithGoogle() {
-  return signInWithPopup(auth, googleProvider);
+  try {
+    return await signInWithPopup(auth, googleProvider);
+  } catch (err: unknown) {
+    const code = (err as { code?: string }).code;
+    if (code === 'auth/popup-blocked') {
+      return signInWithRedirect(auth, googleProvider);
+    }
+    throw err;
+  }
+}
+
+export async function resolveGoogleRedirect() {
+  return getRedirectResult(auth);
 }
 
 export async function signOutUser() {
