@@ -1,6 +1,5 @@
 import { initializeApp } from 'firebase/app';
 import {
-  browserPopupRedirectResolver,
   getAuth,
   getRedirectResult,
   GoogleAuthProvider,
@@ -119,13 +118,25 @@ let prewarmPromise: Promise<unknown> | null = null;
 
 export function prewarmGoogleSignIn(): Promise<unknown> {
   if (!prewarmPromise) {
-    const resolver = browserPopupRedirectResolver as unknown as {
-      _initialize(auth: Auth): Promise<unknown>;
-    };
-    prewarmPromise = resolver._initialize(auth).catch((err) => {
+    try {
+      // getAuth() stores the singleton BrowserPopupRedirectResolver instance here;
+      // the exported browserPopupRedirectResolver is the class itself, not the instance.
+      const resolver = (
+        auth as unknown as {
+          _popupRedirectResolver?: { _initialize(auth: Auth): Promise<unknown> };
+        }
+      )._popupRedirectResolver;
+      prewarmPromise = resolver
+        ? resolver._initialize(auth).catch((err) => {
+            prewarmPromise = null;
+            console.warn('Could not prewarm Google sign-in:', err);
+          })
+        : Promise.resolve();
+    } catch (err) {
       prewarmPromise = null;
       console.warn('Could not prewarm Google sign-in:', err);
-    });
+      return Promise.resolve();
+    }
   }
   return prewarmPromise;
 }
