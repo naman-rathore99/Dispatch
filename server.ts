@@ -127,6 +127,71 @@ const DISPATCH_SCHEMA = {
   ],
 };
 
+const MATRIX_PDF_SCHEMA = {
+  type: 'object',
+  properties: {
+    tables: {
+      type: 'array',
+      description: 'Every distinct PO / size-matrix table found in the PDF, in reading order.',
+      items: {
+        type: 'object',
+        properties: {
+          partyName: {
+            type: 'string',
+            description: 'Company / buyer / party name for this table if printed (or the sheet heading company), else empty string.',
+          },
+          poNumber: {
+            type: 'string',
+            description: 'PO number or label printed beside this table (e.g. 67, Priority). Keep it separate per table; never reuse another table PO for a different company.',
+          },
+          articleName: {
+            type: 'string',
+            description: 'Article / design / style name before the color (e.g. Titanium PLM). Empty string if the table only names a color.',
+          },
+          color: {
+            type: 'string',
+            description: 'Color / variant for this table (e.g. Black, Night Watch, Brown).',
+          },
+          sizes: {
+            type: 'array',
+            description: 'Size header labels in exact left-to-right order (e.g. ["6","7","8","9","10"] or ["36","37",...]).',
+            items: { type: 'string' },
+          },
+          requiredQty: {
+            type: 'array',
+            description: 'Required quantity row aligned 1:1 with sizes. Use 0 when blank.',
+            items: { type: 'number' },
+          },
+          bills: {
+            type: 'array',
+            description: 'Every dispatch/bill row of this table. Each row is a separate entry.',
+            items: {
+              type: 'object',
+              properties: {
+                srNo: { type: 'number', description: 'Sr. No. printed on the row, or 0 if missing.' },
+                billNo: { type: 'string', description: 'Bill No. / invoice number printed on the row.' },
+                dispatchDate: {
+                  type: 'string',
+                  description: 'Dispatch date normalized to YYYY-MM-DD (e.g. 10-10-2026 -> 2026-10-10). Empty string if blank.',
+                },
+                qtyBySize: {
+                  type: 'array',
+                  description: 'Quantities aligned 1:1 with sizes for this bill row. Use 0 for blank cells.',
+                  items: { type: 'number' },
+                },
+                notes: { type: 'string', description: 'Any note printed on this row, else empty string.' },
+              },
+              required: ['srNo', 'billNo', 'dispatchDate', 'qtyBySize', 'notes'],
+            },
+          },
+        },
+        required: ['partyName', 'poNumber', 'articleName', 'color', 'sizes', 'requiredQty', 'bills'],
+      },
+    },
+  },
+  required: ['tables'],
+};
+
 function cleanStr(val: unknown, maxLen: number): string {
   return String(val ?? '').trim().slice(0, maxLen);
 }
@@ -281,6 +346,149 @@ app.post('/api/scan-dispatch', async (req: Request, res: Response) => {
       res.status(403).json({
         error: 'API key error. Please check your key in Settings > Secrets.',
       });
+      return;
+    }
+    res.status(500).json({ error: msg });
+  }
+});
+
+app.post('/api/parse-matrix-pdf', async (req: Request, res: Response) => {
+  if (!process.env.GEMINI_API_KEY) {
+    res.status(503).json({
+      error: 'PDF reading is not configured. Add GEMINI_API_KEY in your deployment environment secrets.',
+    });
+    return;
+  }
+
+  const body = (req.body || {}) as Record<string, unknown>;
+  let mimeType = String(body.mimeType || 'application/pdf').toLowerCase().trim();
+  let data = String(body.data || '').trim();
+  const fileName = cleanStr(body.fileName, 120);
+
+  const dataUrlMatch = data.match(/^data:([^;]+);base64,(.+)$/s);
+  if (dataUrlMatch) {
+    if (!mimeType) mimeType = dataUrlMatch[1].toLowerCase().trim();
+    data = dataUrlMatch[2].trim();
+  }
+
+  if (mimeType !== 'application/pdf') {
+    res.status(400).json({ error: 'Only PDF files are supported by this endpoint.' });
+    return;
+  }
+  if (!data || data.length > MAX_BASE64_LENGTH) {
+    res.status(400).json({ error: 'PDF is empty or exceeds the 10 MB upload limit.' });
+    return;
+  }
+
+  try {
+    const interaction = await ai.interactions.create({
+      model: 'gemini-helium',
+      store: false,
+      system_instruction:
+        'You are a precise reader of factory dispatch size-matrix sheets. Read the PDF into separate PO tables without merging distinct companies, POs, colors, or articles. Side-by-side tables share a horizontal band and must be extracted as separate tables. Stacked tables (one below another) are also separate tables. For each table, read the title line to split Article and Color, and read the PO number/label printed on the right side of that same table. Never borrow a PO number or company from another table. Read sizes left-to-right from the size row, the Required row immediately below it, and each bill row. Align every quantity array exactly to the sizes array. Normalize dates like "10-10-2026" or "10/10/26" to YYYY-MM-DD; use today only if a row has no date and leave empty string if uncertain. Skip empty placeholder rows that have no bill number and zero quantities. Ignore Balance / Actual Balance summary rows. Keep numbers exact.',
+      input: [
+        {
+          type: 'document' as const,
+          mime_type: 'application/pdf' as const,
+          data,
+        },
+        {
+          type: 'text' as const,
+          text: `Read this dispatch size-matrix PDF${fileName ? ` (file: ${fileName})` : ''} and extract every separate PO table into JSON matching the schema. Use the file name as a party hint only when a company/party is not printed. Each distinct PO must be its own table entry.`,
+        },
+      ],
+      generation_config: {
+        thinking_level: 'low',
+      },
+      response_format: {
+        type: 'text',
+        mime_type: 'application/json',
+        schema: MATRIX_PDF_SCHEMA,
+      },
+    });
+
+    const jsonText = interaction.output_text?.trim();
+    if (!jsonText) {
+      res.status(502).json({
+        error: 'Could not read any size-matrix tables from this PDF. Try a clearer PDF or upload Excel/CSV.',
+      });
+      return;
+    }
+
+    const parsed = JSON.parse(jsonText) as Record<string, unknown>;
+    const rawTables = Array.isArray(parsed.tables) ? parsed.tables : [];
+    const tables = rawTables
+      .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === 'object'))
+      .slice(0, 100)
+      .map((raw) => {
+        const rawSizes = Array.isArray(raw.sizes) ? raw.sizes : [];
+        const seenSizes = new Set<string>();
+        const sizes: string[] = [];
+        for (const s of rawSizes) {
+          const label = cleanStr(s, 16);
+          if (!label) continue;
+          const key = label.toUpperCase();
+          if (seenSizes.has(key)) continue;
+          seenSizes.add(key);
+          sizes.push(label);
+          if (sizes.length >= 30) break;
+        }
+
+        const rawReq = Array.isArray(raw.requiredQty) ? raw.requiredQty : [];
+        const requiredQty = sizes.map((_s, i) => cleanNum(rawReq[i]));
+
+        const rawBills = Array.isArray(raw.bills) ? raw.bills : [];
+        const bills = rawBills
+          .slice(0, 1000)
+          .filter((b): b is Record<string, unknown> => Boolean(b && typeof b === 'object'))
+          .map((b, idx) => {
+            const rawQty = Array.isArray(b.qtyBySize) ? b.qtyBySize : [];
+            const qtyBySize = sizes.map((_s, i) => cleanNum(rawQty[i]));
+            const rowTotal = Math.round(qtyBySize.reduce((sum, q) => sum + q, 0) * 1000) / 1000;
+            const dateRaw = cleanStr(b.dispatchDate, 10);
+            return {
+              srNo: Math.min(10000, Math.max(0, Math.round(cleanNum(b.srNo)) || idx + 1)),
+              billNo: cleanStr(b.billNo, 40),
+              dispatchDate: /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) ? dateRaw : '',
+              qtyBySize,
+              rowTotal,
+              notes: cleanStr(b.notes, 300),
+            };
+          })
+          .filter((b) => b.billNo.length > 0 || b.rowTotal > 0);
+
+        return {
+          partyName: cleanStr(raw.partyName, 100),
+          poNumber: cleanStr(raw.poNumber, 40),
+          articleName: cleanStr(raw.articleName, 100),
+          color: cleanStr(raw.color, 60),
+          sizes,
+          requiredQty,
+          bills,
+        };
+      })
+      .filter((t) => t.sizes.length > 0 && Boolean(t.color || t.poNumber || t.bills.length > 0));
+
+    if (tables.length === 0) {
+      res.status(422).json({
+        error: 'No PO size-matrix tables were detected in this PDF. Make sure each table has Size columns and dispatch rows.',
+      });
+      return;
+    }
+
+    res.json({ tables });
+  } catch (err: unknown) {
+    const statusRaw = (err as { status?: number })?.status;
+    const msg = err instanceof Error ? err.message : 'Failed to read matrix PDF.';
+    console.error('parse-matrix-pdf error:', msg);
+    if (statusRaw === 429 || msg.includes('RESOURCE_EXHAUSTED')) {
+      res.status(429).json({
+        error: 'PDF reading quota temporarily reached. Wait a moment and try again.',
+      });
+      return;
+    }
+    if (statusRaw === 403 || statusRaw === 401 || msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED')) {
+      res.status(403).json({ error: 'AI service key error. Check GEMINI_API_KEY in deployment secrets.' });
       return;
     }
     res.status(500).json({ error: msg });

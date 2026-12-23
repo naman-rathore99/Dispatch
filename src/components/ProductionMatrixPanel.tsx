@@ -67,19 +67,18 @@ interface RollupTotals {
   billCount: number;
 }
 
-interface ArticleBucket extends RollupTotals {
+interface PoBucket extends RollupTotals {
   key: string;
-  name: string;
+  poNumber: string;
+  partyName: string;
   sheets: ProductionSheet[];
-  sizes: string[];
 }
 
 interface PartyBucket extends RollupTotals {
   name: string;
   isUnassigned: boolean;
   allSheets: ProductionSheet[];
-  articles: ArticleBucket[];
-  directSheets: ProductionSheet[];
+  pos: PoBucket[];
 }
 
 const DEFAULT_SIZES = ['6', '7', '8', '9', '10'];
@@ -139,7 +138,7 @@ export const ProductionMatrixPanel: React.FC<Props> = ({
   const [search, setSearch] = useState('');
   const [partyFilter, setPartyFilter] = useState<string>('ALL');
   const [collapsedParties, setCollapsedParties] = useState<Record<string, boolean>>({});
-  const [collapsedArticles, setCollapsedArticles] = useState<Record<string, boolean>>({});
+  const [collapsedPos, setCollapsedPos] = useState<Record<string, boolean>>({});
   const [exportingParty, setExportingParty] = useState<string | null>(null);
   const [entries, setEntries] = useState<ProductionSheetEntry[]>([]);
   const [entriesLoading, setEntriesLoading] = useState(false);
@@ -175,26 +174,20 @@ export const ProductionMatrixPanel: React.FC<Props> = ({
     [sheets, selectedId],
   );
 
-  // Sibling switcher: same Article inside same Party (or same Party when Article is blank)
+  // Sibling switcher: all sheets in the same Party + PO group, so each PO stays separate
   const siblingContext = useMemo(() => {
     if (!activeSheet) return { label: '', siblings: [] as ProductionSheet[] };
     const pName = getPartyName(activeSheet);
-    const art = (activeSheet.articleName || '').trim();
-    if (art) {
-      const sibs = sheets.filter(
-        (s) =>
-          getPartyName(s).toLowerCase() === pName.toLowerCase() &&
-          (s.articleName || '').trim().toLowerCase() === art.toLowerCase(),
-      );
-      return {
-        label: pName === UNASSIGNED_PARTY ? art : `${pName} · ${art}`,
-        siblings: sibs,
-      };
-    }
+    const po = activeSheet.poNumber.trim();
     const sibs = sheets.filter(
-      (s) => getPartyName(s).toLowerCase() === pName.toLowerCase() && !(s.articleName || '').trim(),
+      (s) =>
+        getPartyName(s).toLowerCase() === pName.toLowerCase() &&
+        s.poNumber.trim().toLowerCase() === po.toLowerCase(),
     );
-    return { label: pName, siblings: sibs };
+    return {
+      label: pName === UNASSIGNED_PARTY ? formatPoBadge(po) : `${pName} · ${formatPoBadge(po)}`,
+      siblings: sibs,
+    };
   }, [sheets, activeSheet]);
 
   useEffect(() => {
@@ -264,7 +257,7 @@ export const ProductionMatrixPanel: React.FC<Props> = ({
 
   const groupedParties = useMemo((): PartyBucket[] => {
     const pMap = new Map<string, PartyBucket>();
-    const aMap = new Map<string, Map<string, ArticleBucket>>();
+    const poMapByParty = new Map<string, Map<string, PoBucket>>();
 
     for (const s of filteredSheets) {
       const pName = getPartyName(s);
@@ -275,42 +268,39 @@ export const ProductionMatrixPanel: React.FC<Props> = ({
           name: pName,
           isUnassigned,
           allSheets: [],
-          articles: [],
-          directSheets: [],
+          pos: [],
           ...emptyTotals(),
         };
         pMap.set(pName, party);
-        aMap.set(pName, new Map());
+        poMapByParty.set(pName, new Map());
       }
       party.allSheets.push(s);
       addTotals(party, s);
 
-      const artName = (s.articleName || '').trim();
-      if (artName) {
-        const sub = aMap.get(pName)!;
-        const artKey = `${pName}::${artName}`;
-        let bucket = sub.get(artName);
-        if (!bucket) {
-          bucket = {
-            key: artKey,
-            name: artName,
-            sheets: [],
-            sizes: s.sizes,
-            ...emptyTotals(),
-          };
-          sub.set(artName, bucket);
-        }
-        bucket.sheets.push(s);
-        addTotals(bucket, s);
-      } else {
-        party.directSheets.push(s);
+      const poNumber = s.poNumber.trim() || 'No PO';
+      const poKey = poNumber.toLowerCase();
+      const sub = poMapByParty.get(pName)!;
+      let bucket = sub.get(poKey);
+      if (!bucket) {
+        bucket = {
+          key: `${pName}::${poKey}`,
+          poNumber: s.poNumber.trim(),
+          partyName: pName,
+          sheets: [],
+          ...emptyTotals(),
+        };
+        sub.set(poKey, bucket);
       }
+      bucket.sheets.push(s);
+      addTotals(bucket, s);
     }
 
     const out = Array.from(pMap.values()).map((party) => {
-      const sub = aMap.get(party.name);
-      party.articles = sub
-        ? Array.from(sub.values()).sort((a, b) => a.name.localeCompare(b.name))
+      const sub = poMapByParty.get(party.name);
+      party.pos = sub
+        ? Array.from(sub.values()).sort((a, b) =>
+            a.poNumber.localeCompare(b.poNumber, undefined, { numeric: true }),
+          )
         : [];
       return party;
     });
@@ -349,13 +339,18 @@ export const ProductionMatrixPanel: React.FC<Props> = ({
     [modalSizes, sheetForm.requiredBySize],
   );
 
-  const openCreateModal = (presetParty = '', presetArticle = '', presetSizes: string[] = DEFAULT_SIZES) => {
+  const openCreateModal = (
+    presetParty = '',
+    presetArticle = '',
+    presetSizes: string[] = DEFAULT_SIZES,
+    presetPo = '',
+  ) => {
     setFormError(null);
     setSheetForm({
       partyName: presetParty === UNASSIGNED_PARTY ? '' : presetParty,
       articleName: presetArticle,
       color: '',
-      poNumber: '',
+      poNumber: presetPo,
       sizesText: presetSizes.join(', '),
       requiredBySize: Object.fromEntries(presetSizes.map((s) => [s, ''])),
       notes: '',
@@ -543,13 +538,13 @@ export const ProductionMatrixPanel: React.FC<Props> = ({
 
   const setAllCollapsed = (collapsed: boolean) => {
     const nextParties: Record<string, boolean> = {};
-    const nextArticles: Record<string, boolean> = {};
+    const nextPos: Record<string, boolean> = {};
     for (const p of groupedParties) {
       nextParties[p.name] = collapsed;
-      for (const a of p.articles) nextArticles[a.key] = collapsed;
+      for (const po of p.pos) nextPos[po.key] = collapsed;
     }
     setCollapsedParties(nextParties);
-    setCollapsedArticles(nextArticles);
+    setCollapsedPos(nextPos);
   };
 
   // Detail View: Exact Excel-style Size-Matrix Table with Sibling Switcher
@@ -651,11 +646,18 @@ export const ProductionMatrixPanel: React.FC<Props> = ({
             {!readOnly && (
               <button
                 type="button"
-                onClick={() => openCreateModal(partyLabel, articleLabel, activeSheet.sizes)}
+                onClick={() =>
+                  openCreateModal(
+                    partyLabel,
+                    articleLabel,
+                    activeSheet.sizes,
+                    activeSheet.poNumber,
+                  )
+                }
                 className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#1D4ED8] hover:bg-blue-50 rounded-md cursor-pointer whitespace-nowrap"
               >
                 <Plus className="w-3 h-3" />
-                Add Color
+                Add Color to PO
               </button>
             )}
           </div>
@@ -996,7 +998,7 @@ export const ProductionMatrixPanel: React.FC<Props> = ({
     );
   }
 
-  // 3-Level Expandable Hierarchy: Party -> Article -> Color / PO
+  // Expandable Hierarchy: Party -> Separate PO -> Color Cards
   return (
     <div className="space-y-4">
       <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-3">
@@ -1095,7 +1097,7 @@ export const ProductionMatrixPanel: React.FC<Props> = ({
             No PO Size-Matrix Sheets yet
           </div>
           <p className="text-xs text-slate-600 max-w-md mx-auto leading-relaxed">
-            Upload your Party dispatch sheets (`.xlsx` or `.csv`) through <strong>Upload Data</strong>. Sheets are automatically organized by <strong>Party → Article → Color</strong> with zero assumptions.
+            Upload your Party dispatch sheets (`.xlsx`, `.csv`, or `.pdf`) through <strong>Upload Data</strong>. Sheets are kept as <strong>Party → separate PO → Color</strong> so every company and PO stays distinct.
           </p>
           {!readOnly && (
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
@@ -1163,10 +1165,9 @@ export const ProductionMatrixPanel: React.FC<Props> = ({
                         {party.name}
                       </div>
                       <div className="text-[11px] text-slate-600 font-mono">
-                        {party.allSheets.length} {party.allSheets.length === 1 ? 'sheet' : 'sheets'}
-                        {party.articles.length > 0 &&
-                          ` · ${party.articles.length} ${party.articles.length === 1 ? 'article' : 'articles'}`}
-                        {` · ${party.billCount} bills`}
+                        {party.pos.length} {party.pos.length === 1 ? 'PO' : 'POs'} ·{' '}
+                        {party.allSheets.length} {party.allSheets.length === 1 ? 'sheet' : 'sheets'} ·{' '}
+                        {party.billCount} bills
                       </div>
                     </div>
                   </button>
@@ -1211,77 +1212,87 @@ export const ProductionMatrixPanel: React.FC<Props> = ({
                 </div>
 
                 {!pCollapsed && (
-                  <div className="p-4 space-y-4">
-                    {/* Direct Party Sheets (no article name, e.g. Shreeji Black PO 67 & Brown PO 63) */}
-                    {party.directSheets.length > 0 && (
-                      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                        {party.directSheets.map((s) => (
-                          <SheetCard key={s.id} sheet={s} onSelect={() => setSelectedId(s.id)} />
-                        ))}
-                      </div>
-                    )}
-
-                    {/* Level 2: Article Sub-Groups (e.g. Titanium PLM, Titanium LZ) */}
-                    {party.articles.map((art) => {
-                      const aCollapsed = Boolean(collapsedArticles[art.key]);
-                      const aPct =
-                        art.requiredTotal > 0
-                          ? Math.min(100, Math.round((art.dispatchedTotal / art.requiredTotal) * 100))
+                  <div className="p-3.5 space-y-3.5">
+                    {party.pos.map((po) => {
+                      const poCollapsed = Boolean(collapsedPos[po.key]);
+                      const poPct =
+                        po.requiredTotal > 0
+                          ? Math.min(100, Math.round((po.dispatchedTotal / po.requiredTotal) * 100))
                           : 0;
+                      const articles = Array.from(
+                        new Set(po.sheets.map((s) => (s.articleName || '').trim()).filter(Boolean)),
+                      );
+                      const presetArticle = articles.length === 1 ? articles[0] : '';
+                      const presetSizes = po.sheets[0]?.sizes || DEFAULT_SIZES;
                       return (
                         <div
-                          key={art.key}
-                          className="border border-slate-200 rounded-lg overflow-hidden bg-slate-50/40"
+                          key={po.key}
+                          className="border border-slate-200 rounded-lg overflow-hidden bg-slate-50/50"
                         >
-                          <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                          {/* Level 2: Separate PO Header */}
+                          <div className="px-3.5 py-2.5 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
                             <button
                               type="button"
                               onClick={() =>
-                                setCollapsedArticles((prev) => ({
+                                setCollapsedPos((prev) => ({
                                   ...prev,
-                                  [art.key]: !prev[art.key],
+                                  [po.key]: !prev[po.key],
                                 }))
                               }
                               className="flex items-center gap-2 text-left min-w-0 flex-1 cursor-pointer"
                             >
-                              {aCollapsed ? (
+                              {poCollapsed ? (
                                 <ChevronRight className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                               ) : (
                                 <ChevronDown className="w-3.5 h-3.5 text-slate-500 shrink-0" />
                               )}
-                              <div className="min-w-0">
-                                <span className="font-display text-sm font-bold text-slate-900">
-                                  {art.name}
-                                </span>
-                                <span className="ml-2 text-[11px] text-slate-500 font-mono">
-                                  {art.sheets.length} {art.sheets.length === 1 ? 'color' : 'colors'} · {art.billCount} bills
-                                </span>
-                              </div>
+                              <span className="px-2 py-0.5 rounded bg-[#FEF08A] border border-amber-300 font-mono text-xs font-bold text-slate-900 whitespace-nowrap">
+                                {formatPoBadge(po.poNumber)}
+                              </span>
+                              <span className="text-[11px] text-slate-500 font-mono truncate">
+                                {po.sheets.length} {po.sheets.length === 1 ? 'color' : 'colors'} ·{' '}
+                                {po.billCount} bills
+                              </span>
                             </button>
 
                             <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono tabular-nums">
                               <span>
                                 <span className="text-slate-500 font-sans mr-1">Req</span>
-                                <strong className="text-slate-900">{formatNum(art.requiredTotal)}</strong>
+                                <strong className="text-slate-900">{formatNum(po.requiredTotal)}</strong>
                               </span>
                               <span>
                                 <span className="text-slate-500 font-sans mr-1">Sent</span>
-                                <strong className="text-[#1D4ED8]">{formatNum(art.dispatchedTotal)}</strong>
+                                <strong className="text-[#1D4ED8]">{formatNum(po.dispatchedTotal)}</strong>
                               </span>
                               <span>
                                 <span className="text-slate-500 font-sans mr-1">Bal</span>
-                                <strong className="text-slate-900">{formatNum(art.pendingBalance)}</strong>
+                                <strong className="text-slate-900">{formatNum(po.pendingBalance)}</strong>
                               </span>
-                              {art.extraTotal > 0 && (
+                              {po.extraTotal > 0 && (
                                 <span className="text-rose-700 bg-rose-100 px-1.5 py-0.5 rounded font-semibold">
-                                  -{formatNum(art.extraTotal)}
+                                  -{formatNum(po.extraTotal)}
                                 </span>
                               )}
-                              <span className="hidden sm:inline text-[10px] text-slate-500">{aPct}%</span>
+                              <div className="hidden sm:flex items-center gap-1 w-16">
+                                <div className="flex-1 h-1.5 bg-slate-200 rounded overflow-hidden">
+                                  <div
+                                    className={`h-full ${po.pendingBalance <= 0 && po.requiredTotal > 0 ? 'bg-emerald-600' : 'bg-[#1D4ED8]'}`}
+                                    style={{ width: `${poPct}%` }}
+                                  />
+                                </div>
+                                <span className="text-[10px] text-slate-500 w-6 text-right">{poPct}%</span>
+                              </div>
                               {!readOnly && (
                                 <button
                                   type="button"
-                                  onClick={() => openCreateModal(party.name, art.name, art.sizes)}
+                                  onClick={() =>
+                                    openCreateModal(
+                                      party.name,
+                                      presetArticle,
+                                      presetSizes,
+                                      po.poNumber,
+                                    )
+                                  }
                                   className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-sans font-semibold text-[#1D4ED8] bg-white border border-blue-200 rounded hover:bg-blue-50 cursor-pointer whitespace-nowrap"
                                 >
                                   <Plus className="w-3 h-3" />
@@ -1291,10 +1302,10 @@ export const ProductionMatrixPanel: React.FC<Props> = ({
                             </div>
                           </div>
 
-                          {/* Level 3: Color / PO Cards */}
-                          {!aCollapsed && (
+                          {/* Level 3: Color Cards inside this PO */}
+                          {!poCollapsed && (
                             <div className="p-3 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                              {art.sheets.map((s) => (
+                              {po.sheets.map((s) => (
                                 <SheetCard key={s.id} sheet={s} onSelect={() => setSelectedId(s.id)} />
                               ))}
                             </div>
@@ -1344,8 +1355,15 @@ const SheetCard: React.FC<SheetCardProps> = ({ sheet: s, onSelect }) => {
       className="text-left bg-white border border-slate-200 rounded-lg overflow-hidden hover:border-[#1D4ED8] transition-colors cursor-pointer"
     >
       <div className="flex items-stretch border-b border-slate-200">
-        <div className="flex-1 px-3.5 py-2 font-display text-sm font-bold text-slate-900 truncate">
-          {s.color}
+        <div className="flex-1 px-3.5 py-2 min-w-0">
+          {(s.articleName || '').trim() && (
+            <div className="text-[10px] font-medium uppercase tracking-wide text-slate-500 truncate">
+              {(s.articleName || '').trim()}
+            </div>
+          )}
+          <div className="font-display text-sm font-bold text-slate-900 truncate">
+            {s.color}
+          </div>
         </div>
         <div className="px-3 py-2 bg-[#FEF08A] border-l border-slate-200 font-mono text-xs font-bold text-slate-900 whitespace-nowrap flex items-center">
           {formatPoBadge(s.poNumber)}

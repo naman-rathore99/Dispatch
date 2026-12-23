@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Download,
   FileSpreadsheet,
+  Loader2,
   RotateCcw,
   ScanLine,
   Upload,
@@ -38,6 +39,7 @@ import {
   downloadMatrixTemplate,
   formatDisplayDate,
   parseProductionMatrixFile,
+  parseProductionMatrixPdf,
   type ParsedMatrixSheet,
 } from '../lib/productionMatrixExcel';
 import { createProductionSheetWithEntries } from '../lib/productionSheetService';
@@ -62,7 +64,7 @@ const KIND_TABS: { id: UploadTab; label: string; desc: string }[] = [
   {
     id: 'matrix',
     label: 'Dispatch Size Sheets',
-    desc: 'Upload Party dispatch sheets (.xlsx / .csv) organized as Party → Article → Color. Auto-detects stacked and side-by-side PO tables.',
+    desc: 'Upload Party dispatch sheets (.xlsx / .csv / .pdf) organized as Party → PO → Color. Auto-detects stacked and side-by-side PO tables.',
   },
   {
     id: 'stock',
@@ -110,6 +112,7 @@ export const DataUploader: React.FC<Props> = ({
   const [lastMatrixId, setLastMatrixId] = useState<string | undefined>(undefined);
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
+  const [loadingFile, setLoadingFile] = useState(false);
   const [importing, setImporting] = useState(false);
   const [resultMsg, setResultMsg] = useState<string | null>(null);
 
@@ -117,15 +120,28 @@ export const DataUploader: React.FC<Props> = ({
     setError(null);
     setResultMsg(null);
     setLastMatrixId(undefined);
+    if (targetTab === 'scan') return;
     const ext = file.name.toLowerCase().split('.').pop() || '';
-    if (!['xlsx', 'xls', 'xlsm', 'xlsb', 'ods', 'csv'].includes(ext)) {
-      setError('Unsupported file format. Please upload an Excel (.xlsx, .xls, .xlsm, .xlsb), OpenDocument (.ods), or CSV (.csv) file.');
+    const isPdf = ext === 'pdf' || file.type === 'application/pdf';
+    if (isPdf) {
+      if (targetTab !== 'matrix') {
+        setError('PDF upload is supported in Dispatch Size Sheets and Scan Dispatch Bill. Use Excel or CSV for this import.');
+        return;
+      }
+    } else if (!['xlsx', 'xls', 'xlsm', 'xlsb', 'ods', 'csv'].includes(ext)) {
+      setError('Unsupported file format. Upload Excel (.xlsx, .xls, .xlsm, .xlsb), CSV (.csv), or a PDF in Dispatch Size Sheets.');
       return;
     }
-    if (targetTab === 'scan') return;
+    if (targetTab === 'matrix' && file.size > 10 * 1024 * 1024) {
+      setError('File is too large. Keep dispatch sheet uploads under 10 MB.');
+      return;
+    }
+    setLoadingFile(true);
     try {
       if (targetTab === 'matrix') {
-        const sheets = await parseProductionMatrixFile(file);
+        const sheets = isPdf
+          ? await parseProductionMatrixPdf(file)
+          : await parseProductionMatrixFile(file);
         setRawFile(file);
         setMatrixSheets(sheets);
         setParsed(null);
@@ -150,6 +166,8 @@ export const DataUploader: React.FC<Props> = ({
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to read the uploaded file.');
+    } finally {
+      setLoadingFile(false);
     }
   };
 
@@ -224,7 +242,9 @@ export const DataUploader: React.FC<Props> = ({
       }
       setLastMatrixId(firstId);
       const totalBills = chosen.reduce((sum, s) => sum + s.entries.length, 0);
-      const msg = `Imported ${chosen.length} PO size ${chosen.length === 1 ? 'sheet' : 'sheets'} (${totalBills} bill rows).`;
+      const partyTotal = new Set(chosen.map((s) => s.partyName.trim().toLowerCase()).filter(Boolean)).size;
+      const poTotal = new Set(chosen.map((s) => s.poNumber.trim().toLowerCase()).filter(Boolean)).size;
+      const msg = `Imported ${chosen.length} ${chosen.length === 1 ? 'sheet' : 'sheets'} across ${poTotal} ${poTotal === 1 ? 'PO' : 'POs'}${partyTotal > 1 ? ` and ${partyTotal} parties` : ''} (${totalBills} bill rows). Every PO was saved as its own separate sheet.`;
       setResultMsg(msg);
       onToast(msg);
       setRawFile(null);
@@ -282,6 +302,51 @@ export const DataUploader: React.FC<Props> = ({
     return req;
   }, [tab, kind, mapping]);
 
+  const matrixGroups = useMemo(() => {
+    const parties = new Map<
+      string,
+      {
+        name: string;
+        pos: Map<string, { poNumber: string; sheets: ParsedMatrixSheet[] }>;
+      }
+    >();
+    for (const s of matrixSheets) {
+      const partyName = s.partyName.trim() || 'Unassigned Party';
+      const partyKey = partyName.toLowerCase();
+      let party = parties.get(partyKey);
+      if (!party) {
+        party = { name: partyName, pos: new Map() };
+        parties.set(partyKey, party);
+      }
+      const poNumber = s.poNumber.trim() || 'No PO';
+      const poKey = poNumber.toLowerCase();
+      let po = party.pos.get(poKey);
+      if (!po) {
+        po = { poNumber, sheets: [] };
+        party.pos.set(poKey, po);
+      }
+      po.sheets.push(s);
+    }
+    return Array.from(parties.values())
+      .map((party) => ({
+        name: party.name,
+        pos: Array.from(party.pos.values()).sort((a, b) =>
+          a.poNumber.localeCompare(b.poNumber, undefined, { numeric: true }),
+        ),
+      }))
+      .sort((a, b) => {
+        if (a.name === 'Unassigned Party') return 1;
+        if (b.name === 'Unassigned Party') return -1;
+        return a.name.localeCompare(b.name);
+      });
+  }, [matrixSheets]);
+
+  const matrixPartyCount = matrixGroups.length;
+  const matrixPoCount = useMemo(
+    () => new Set(matrixSheets.map((s) => `${s.partyName.trim().toLowerCase()}::${s.poNumber.trim().toLowerCase()}`)).size,
+    [matrixSheets],
+  );
+
   const handleImport = async () => {
     if (!parsed || stats.valid === 0 || tab === 'matrix' || tab === 'scan') return;
     setError(null);
@@ -323,7 +388,7 @@ export const DataUploader: React.FC<Props> = ({
             Upload Data
           </h1>
           <p className="text-sm text-slate-600 mt-1">
-            Scan dispatch bill photos/PDFs for review, or import Excel (`.xlsx`, `.xls`) and CSV (`.csv`) files.
+            Scan dispatch bill photos/PDFs for review, or import Excel (`.xlsx`, `.xls`), CSV (`.csv`), and dispatch sheet PDFs.
           </p>
         </div>
         {tab !== 'scan' && (
@@ -383,7 +448,7 @@ export const DataUploader: React.FC<Props> = ({
       <div className="bg-white border border-slate-200 rounded-lg px-4 py-3 flex flex-wrap items-center gap-5 text-xs">
         {tab === 'matrix' && (
           <span className="text-slate-600">
-            Auto-reads <strong>Color</strong> &amp; highlighted <strong>PO #</strong>, <strong>Sr. No. / Bill No. / Dispatch Date / Size</strong>, <strong>Required</strong> row, and all bill rows. Balances &amp; extra sent (negative) are calculated automatically.
+            Auto-reads <strong>Party</strong>, <strong>Article / Color</strong> &amp; highlighted <strong>PO #</strong>, <strong>Sr. No. / Bill No. / Dispatch Date / Size</strong>, <strong>Required</strong> row, and all bill rows. Each PO stays separate with its own sheet, balances, and export.
           </span>
         )}
         {tab === 'stock' && (
@@ -519,7 +584,7 @@ export const DataUploader: React.FC<Props> = ({
           <input
             ref={inputRef}
             type="file"
-            accept=".xlsx,.xls,.xlsm,.xlsb,.ods,.csv"
+            accept={tab === 'matrix' ? '.xlsx,.xls,.csv,.pdf' : '.xlsx,.xls,.xlsm,.xlsb,.ods,.csv'}
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0];
@@ -527,14 +592,18 @@ export const DataUploader: React.FC<Props> = ({
             }}
           />
           <div className="mx-auto w-11 h-11 rounded-lg bg-slate-100 flex items-center justify-center mb-3">
-            <Upload className="w-5 h-5 text-[#1D4ED8]" />
+            {loadingFile ? (
+              <Loader2 className="w-5 h-5 text-[#1D4ED8] animate-spin" />
+            ) : (
+              <Upload className="w-5 h-5 text-[#1D4ED8]" />
+            )}
           </div>
           <p className="text-sm font-semibold text-slate-900">
-            Drop your Excel or CSV file here, or click to browse
+            {loadingFile ? 'Reading your file...' : 'Drop your Excel, CSV, or PDF file here, or click to browse'}
           </p>
           <p className="text-xs text-slate-500 mt-1">
             {tab === 'matrix'
-              ? 'Supports .xlsx, .xls, and .csv matching your Color / PO # / Size / Bill No. / Dispatch Date layout (single or multi-tab workbooks).'
+              ? 'Supports .xlsx, .xls, .csv, and .pdf matching your Party / Color / PO # / Size / Bill No. / Dispatch Date layout (single or multi-tab workbooks, or PDF).'
               : 'Supports .xlsx, .xls, and .csv (up to 1,000 rows per upload). Auto-detects sellerSkuCode, inventoryCount, blockedOrderCount, and Roadster/Based items.'}
           </p>
         </div>
@@ -551,9 +620,9 @@ export const DataUploader: React.FC<Props> = ({
                   {rawFile?.name}
                 </div>
                 <div className="text-xs text-slate-500 font-mono tabular-nums">
-                  {matrixSheets.length} size-matrix {matrixSheets.length === 1 ? 'table' : 'tables'} detected across{' '}
-                  {new Set(matrixSheets.map((s) => s.sheetName)).size}{' '}
-                  {new Set(matrixSheets.map((s) => s.sheetName)).size === 1 ? 'tab' : 'tabs'}
+                  {matrixSheets.length} {matrixSheets.length === 1 ? 'sheet' : 'sheets'} detected ·{' '}
+                  {matrixPartyCount} {matrixPartyCount === 1 ? 'party' : 'parties'} · {matrixPoCount}{' '}
+                  {matrixPoCount === 1 ? 'PO' : 'POs'}
                 </div>
               </div>
             </div>
@@ -580,181 +649,75 @@ export const DataUploader: React.FC<Props> = ({
             </div>
           </div>
 
-          {matrixSheets.map((s) => {
-            const metrics = computeSheetMetrics(s.sizes, s.requiredBySize, s.entries);
-            return (
-              <div
-                key={s.id}
-                className={`bg-white border rounded-lg overflow-hidden ${
-                  s.selected ? 'border-slate-300' : 'border-slate-200 opacity-60'
-                }`}
-              >
-                <div className="px-4 py-3 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex flex-wrap items-center gap-3">
-                    <input
-                      type="checkbox"
-                      checked={s.selected}
-                      onChange={(e) =>
-                        setMatrixSheets((prev) =>
-                          prev.map((x) => (x.id === s.id ? { ...x, selected: e.target.checked } : x)),
-                        )
-                      }
-                      className="rounded border-slate-300 text-[#1D4ED8]"
-                      aria-label={`Include sheet ${s.sheetName}`}
-                    />
+          <div className="space-y-5">
+            {matrixGroups.map((party) => (
+              <section key={party.name} className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-100 border border-slate-200 rounded-lg px-4 py-2.5">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-sm font-bold text-slate-900 truncate">{party.name}</span>
                     <span className="text-[11px] font-mono text-slate-500">
-                      Tab: {s.sheetName}
+                      {party.pos.length} {party.pos.length === 1 ? 'PO' : 'POs'} ·{' '}
+                      {party.pos.reduce((sum, po) => sum + po.sheets.length, 0)} sheets
                     </span>
-                    <label className="inline-flex items-center gap-1.5 text-xs">
-                      <span className="text-slate-500">Party</span>
-                      <input
-                        value={s.partyName}
-                        onChange={(e) =>
-                          setMatrixSheets((prev) =>
-                            prev.map((x) => (x.id === s.id ? { ...x, partyName: e.target.value } : x)),
-                          )
-                        }
-                        placeholder="e.g. Shreeji"
-                        className="px-2 py-1 text-xs font-medium border border-slate-300 rounded bg-white w-28"
-                      />
-                    </label>
-                    <label className="inline-flex items-center gap-1.5 text-xs">
-                      <span className="text-slate-500">Article</span>
-                      <input
-                        value={s.articleName}
-                        onChange={(e) =>
-                          setMatrixSheets((prev) =>
-                            prev.map((x) => (x.id === s.id ? { ...x, articleName: e.target.value } : x)),
-                          )
-                        }
-                        placeholder="Optional"
-                        className="px-2 py-1 text-xs font-medium border border-slate-300 rounded bg-white w-32"
-                      />
-                    </label>
-                    <label className="inline-flex items-center gap-1.5 text-xs">
-                      <span className="text-slate-500">Color</span>
-                      <input
-                        value={s.color}
-                        onChange={(e) =>
-                          setMatrixSheets((prev) =>
-                            prev.map((x) => (x.id === s.id ? { ...x, color: e.target.value } : x)),
-                          )
-                        }
-                        className="px-2 py-1 text-xs font-semibold border border-slate-300 rounded bg-white w-28"
-                      />
-                    </label>
-                    <label className="inline-flex items-center gap-1.5 text-xs">
-                      <span className="text-slate-500">PO #</span>
-                      <input
-                        value={s.poNumber}
-                        onChange={(e) =>
-                          setMatrixSheets((prev) =>
-                            prev.map((x) => (x.id === s.id ? { ...x, poNumber: e.target.value } : x)),
-                          )
-                        }
-                        className="px-2 py-1 text-xs font-mono font-bold border border-amber-300 rounded bg-[#FEF08A] w-20"
-                      />
-                    </label>
                   </div>
-
-                  <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono tabular-nums">
-                    <span>Req: <strong>{formatNum(metrics.requiredTotal)}</strong></span>
-                    <span className="text-[#1D4ED8]">Sent: <strong>{formatNum(metrics.dispatchedTotal)}</strong></span>
-                    <span>Pending: <strong>{formatNum(metrics.pendingBalance)}</strong></span>
-                    {metrics.extraTotal > 0 && (
-                      <span className="text-rose-700 bg-rose-100 px-1.5 py-0.5 rounded font-semibold">
-                        Extra -{formatNum(metrics.extraTotal)}
-                      </span>
-                    )}
-                  </div>
+                  <span className="text-[10px] font-medium uppercase tracking-wide text-slate-500">
+                    Party · Separate PO sheets below
+                  </span>
                 </div>
 
-                {s.warnings.length > 0 && (
-                  <div className="px-4 py-2 bg-amber-50 border-b border-amber-200 text-[11px] text-amber-800">
-                    {s.warnings.join(' · ')}
-                  </div>
-                )}
-
-                <div className="overflow-x-auto">
-                  <table className="w-full text-xs border-collapse">
-                    <thead>
-                      <tr className="bg-slate-50 border-b border-slate-200 text-[11px] text-slate-600">
-                        <th className="px-2.5 py-1.5 text-center border-r border-slate-200">Sr.</th>
-                        <th className="px-2.5 py-1.5 text-center border-r border-slate-200">Bill</th>
-                        <th className="px-2.5 py-1.5 text-center border-r border-slate-200">Date</th>
-                        {s.sizes.map((sz) => (
-                          <th key={sz} className="px-2.5 py-1.5 text-center font-mono font-bold text-slate-900 border-r border-slate-200">
-                            {sz}
-                          </th>
+                {party.pos.map((po) => {
+                  const poMetrics = po.sheets.reduce(
+                    (acc, s) => {
+                      const m = computeSheetMetrics(s.sizes, s.requiredBySize, s.entries);
+                      acc.required += m.requiredTotal;
+                      acc.sent += m.dispatchedTotal;
+                      acc.pending += m.pendingBalance;
+                      return acc;
+                    },
+                    { required: 0, sent: 0, pending: 0 },
+                  );
+                  return (
+                    <div
+                      key={`${party.name}::${po.poNumber}`}
+                      className="border border-slate-200 rounded-xl p-3 sm:p-4 space-y-3 bg-slate-50/60"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                            PO
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-[#FEF08A] border border-amber-300 font-mono text-xs font-bold text-slate-900">
+                            {po.poNumber}
+                          </span>
+                          <span className="text-[11px] text-slate-500">
+                            {po.sheets.length} {po.sheets.length === 1 ? 'sheet' : 'sheets'} in this PO
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono tabular-nums text-slate-600">
+                          <span>Req <strong className="text-slate-900">{formatNum(poMetrics.required)}</strong></span>
+                          <span>Sent <strong className="text-[#1D4ED8]">{formatNum(poMetrics.sent)}</strong></span>
+                          <span>Pending <strong className="text-slate-900">{formatNum(poMetrics.pending)}</strong></span>
+                        </div>
+                      </div>
+                      <div className="space-y-3">
+                        {po.sheets.map((s) => (
+                          <MatrixPreviewCard
+                            key={s.id}
+                            s={s}
+                            onUpdate={(patch) =>
+                              setMatrixSheets((prev) =>
+                                prev.map((x) => (x.id === s.id ? { ...x, ...patch } : x)),
+                              )
+                            }
+                          />
                         ))}
-                        <th className="px-2.5 py-1.5 text-center font-bold text-slate-900">Total</th>
-                      </tr>
-                      <tr className="bg-slate-100/70 border-b border-slate-300 font-mono font-bold italic">
-                        <td colSpan={3} className="px-2.5 py-1 text-center text-[10px] font-sans not-italic text-slate-500 border-r border-slate-200">
-                          Required
-                        </td>
-                        {s.sizes.map((sz) => (
-                          <td key={sz} className="px-2.5 py-1 text-center tabular-nums border-r border-slate-200">
-                            {formatNum(s.requiredBySize[sz] || 0)}
-                          </td>
-                        ))}
-                        <td className="px-2.5 py-1 text-center tabular-nums">
-                          {formatNum(metrics.requiredTotal)}
-                        </td>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-100">
-                      {s.entries.slice(0, 25).map((e, i) => (
-                        <tr key={`${e.billNo}-${i}`}>
-                          <td className="px-2.5 py-1 text-center font-mono text-slate-500 border-r border-slate-100">{e.srNo}</td>
-                          <td className="px-2.5 py-1 text-center font-mono font-semibold text-slate-800 border-r border-slate-100">{e.billNo}</td>
-                          <td className="px-2.5 py-1 text-center font-mono text-slate-700 border-r border-slate-100 whitespace-nowrap">
-                            {formatDisplayDate(e.dispatchDate)}
-                          </td>
-                          {s.sizes.map((sz) => (
-                            <td key={sz} className="px-2.5 py-1 text-center font-mono tabular-nums text-slate-700 border-r border-slate-100">
-                              {e.qtyBySize[sz] ? formatNum(e.qtyBySize[sz]) : ''}
-                            </td>
-                          ))}
-                          <td className="px-2.5 py-1 text-center font-mono font-semibold italic tabular-nums">
-                            {formatNum(e.rowTotal)}
-                          </td>
-                        </tr>
-                      ))}
-                      {s.entries.length > 25 && (
-                        <tr>
-                          <td colSpan={4 + s.sizes.length} className="px-3 py-1.5 text-center text-[11px] text-slate-500">
-                            Showing first 25 of {s.entries.length} bills (all will be imported).
-                          </td>
-                        </tr>
-                      )}
-                      <tr className="border-t-2 border-slate-300 font-bold italic">
-                        <td colSpan={3} className="px-2.5 py-1.5 text-center border-r border-slate-200">
-                          Balance
-                        </td>
-                        {s.sizes.map((sz) => {
-                          const bal = metrics.balanceBySize[sz] ?? 0;
-                          return (
-                            <td
-                              key={sz}
-                              className={`px-2.5 py-1.5 text-center font-mono tabular-nums border-r border-slate-200 ${
-                                bal < 0 ? 'bg-rose-100 text-rose-800' : 'text-slate-900'
-                              }`}
-                            >
-                              {formatNum(bal)}
-                            </td>
-                          );
-                        })}
-                        <td className="px-2.5 py-1.5 text-center font-mono tabular-nums bg-slate-50">
-                          {formatNum(metrics.netBalance)}
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-            );
-          })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </section>
+            ))}
+          </div>
         </div>
       )}
 
@@ -1046,6 +1009,166 @@ export const DataUploader: React.FC<Props> = ({
       )}
       </>
       )}
+    </div>
+  );
+};
+
+interface MatrixPreviewCardProps {
+  s: ParsedMatrixSheet;
+  onUpdate: (patch: Partial<ParsedMatrixSheet>) => void;
+}
+
+const MatrixPreviewCard: React.FC<MatrixPreviewCardProps> = ({ s, onUpdate }) => {
+  const metrics = computeSheetMetrics(s.sizes, s.requiredBySize, s.entries);
+  return (
+    <div
+      className={`bg-white border rounded-lg overflow-hidden ${
+        s.selected ? 'border-slate-300' : 'border-slate-200 opacity-60'
+      }`}
+    >
+      <div className="px-4 py-3 bg-white border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <input
+            type="checkbox"
+            checked={s.selected}
+            onChange={(e) => onUpdate({ selected: e.target.checked })}
+            className="rounded border-slate-300 text-[#1D4ED8]"
+            aria-label={`Include sheet ${s.color || s.sheetName}`}
+          />
+          <span className="text-[11px] font-mono text-slate-400">
+            {s.sheetName}
+          </span>
+          <label className="inline-flex items-center gap-1.5 text-xs">
+            <span className="text-slate-500">Party</span>
+            <input
+              value={s.partyName}
+              onChange={(e) => onUpdate({ partyName: e.target.value })}
+              placeholder="e.g. Shreeji"
+              className="px-2 py-1 text-xs font-medium border border-slate-300 rounded bg-white w-28"
+            />
+          </label>
+          <label className="inline-flex items-center gap-1.5 text-xs">
+            <span className="text-slate-500">Article</span>
+            <input
+              value={s.articleName}
+              onChange={(e) => onUpdate({ articleName: e.target.value })}
+              placeholder="Optional"
+              className="px-2 py-1 text-xs font-medium border border-slate-300 rounded bg-white w-32"
+            />
+          </label>
+          <label className="inline-flex items-center gap-1.5 text-xs">
+            <span className="text-slate-500">Color</span>
+            <input
+              value={s.color}
+              onChange={(e) => onUpdate({ color: e.target.value })}
+              className="px-2 py-1 text-xs font-semibold border border-slate-300 rounded bg-white w-28"
+            />
+          </label>
+          <label className="inline-flex items-center gap-1.5 text-xs">
+            <span className="text-slate-500">PO #</span>
+            <input
+              value={s.poNumber}
+              onChange={(e) => onUpdate({ poNumber: e.target.value })}
+              className="px-2 py-1 text-xs font-mono font-bold border border-amber-300 rounded bg-[#FEF08A] w-20"
+            />
+          </label>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono tabular-nums">
+          <span>Req: <strong>{formatNum(metrics.requiredTotal)}</strong></span>
+          <span className="text-[#1D4ED8]">Sent: <strong>{formatNum(metrics.dispatchedTotal)}</strong></span>
+          <span>Pending: <strong>{formatNum(metrics.pendingBalance)}</strong></span>
+          {metrics.extraTotal > 0 && (
+            <span className="text-rose-700 bg-rose-100 px-1.5 py-0.5 rounded font-semibold">
+              Extra -{formatNum(metrics.extraTotal)}
+            </span>
+          )}
+        </div>
+      </div>
+
+      {s.warnings.length > 0 && (
+        <div className="px-4 py-2 bg-amber-50 border-b border-amber-200 text-[11px] text-amber-800">
+          {s.warnings.join(' · ')}
+        </div>
+      )}
+
+      <div className="overflow-x-auto">
+        <table className="w-full text-xs border-collapse">
+          <thead>
+            <tr className="bg-slate-50 border-b border-slate-200 text-[11px] text-slate-600">
+              <th className="px-2.5 py-1.5 text-center border-r border-slate-200">Sr.</th>
+              <th className="px-2.5 py-1.5 text-center border-r border-slate-200">Bill</th>
+              <th className="px-2.5 py-1.5 text-center border-r border-slate-200">Date</th>
+              {s.sizes.map((sz) => (
+                <th key={sz} className="px-2.5 py-1.5 text-center font-mono font-bold text-slate-900 border-r border-slate-200">
+                  {sz}
+                </th>
+              ))}
+              <th className="px-2.5 py-1.5 text-center font-bold text-slate-900">Total</th>
+            </tr>
+            <tr className="bg-slate-100/70 border-b border-slate-300 font-mono font-bold italic">
+              <td colSpan={3} className="px-2.5 py-1 text-center text-[10px] font-sans not-italic text-slate-500 border-r border-slate-200">
+                Required
+              </td>
+              {s.sizes.map((sz) => (
+                <td key={sz} className="px-2.5 py-1 text-center tabular-nums border-r border-slate-200">
+                  {formatNum(s.requiredBySize[sz] || 0)}
+                </td>
+              ))}
+              <td className="px-2.5 py-1 text-center tabular-nums">
+                {formatNum(metrics.requiredTotal)}
+              </td>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {s.entries.slice(0, 25).map((e, i) => (
+              <tr key={`${e.billNo}-${i}`}>
+                <td className="px-2.5 py-1 text-center font-mono text-slate-500 border-r border-slate-100">{e.srNo}</td>
+                <td className="px-2.5 py-1 text-center font-mono font-semibold text-slate-800 border-r border-slate-100">{e.billNo}</td>
+                <td className="px-2.5 py-1 text-center font-mono text-slate-700 border-r border-slate-100 whitespace-nowrap">
+                  {formatDisplayDate(e.dispatchDate)}
+                </td>
+                {s.sizes.map((sz) => (
+                  <td key={sz} className="px-2.5 py-1 text-center font-mono tabular-nums text-slate-700 border-r border-slate-100">
+                    {e.qtyBySize[sz] ? formatNum(e.qtyBySize[sz]) : ''}
+                  </td>
+                ))}
+                <td className="px-2.5 py-1 text-center font-mono font-semibold italic tabular-nums">
+                  {formatNum(e.rowTotal)}
+                </td>
+              </tr>
+            ))}
+            {s.entries.length > 25 && (
+              <tr>
+                <td colSpan={4 + s.sizes.length} className="px-3 py-1.5 text-center text-[11px] text-slate-500">
+                  Showing first 25 of {s.entries.length} bills (all will be imported).
+                </td>
+              </tr>
+            )}
+            <tr className="border-t-2 border-slate-300 font-bold italic">
+              <td colSpan={3} className="px-2.5 py-1.5 text-center border-r border-slate-200">
+                Balance
+              </td>
+              {s.sizes.map((sz) => {
+                const bal = metrics.balanceBySize[sz] ?? 0;
+                return (
+                  <td
+                    key={sz}
+                    className={`px-2.5 py-1.5 text-center font-mono tabular-nums border-r border-slate-200 ${
+                      bal < 0 ? 'bg-rose-100 text-rose-800' : 'text-slate-900'
+                    }`}
+                  >
+                    {formatNum(bal)}
+                  </td>
+                );
+              })}
+              <td className="px-2.5 py-1.5 text-center font-mono tabular-nums bg-slate-50">
+                {formatNum(metrics.netBalance)}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 };

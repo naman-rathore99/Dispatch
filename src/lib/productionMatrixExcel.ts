@@ -691,9 +691,10 @@ function refineArticleGroupsByCommonPrefix(sheets: ParsedMatrixSheet[]): ParsedM
   const prefixCounts = new Map<string, { display: string; len: number; count: number }>();
   for (const c of candidates) {
     if (!c.needsSplit || c.words.length < 2) continue;
+    const partyKey = (c.sheet.partyName || '').trim().toLowerCase();
     for (let len = 1; len < c.words.length; len++) {
       const display = c.words.slice(0, len).join(' ');
-      const key = display.toLowerCase();
+      const key = `${partyKey}::${display.toLowerCase()}`;
       const prev = prefixCounts.get(key);
       prefixCounts.set(key, { display, len, count: (prev?.count || 0) + 1 });
     }
@@ -701,11 +702,12 @@ function refineArticleGroupsByCommonPrefix(sheets: ParsedMatrixSheet[]): ParsedM
 
   for (const c of candidates) {
     if (!c.needsSplit || c.words.length < 2) continue;
+    const partyKey = (c.sheet.partyName || '').trim().toLowerCase();
     let bestDisplay = '';
     let bestLen = 0;
     for (let len = c.words.length - 1; len >= 1; len--) {
       const display = c.words.slice(0, len).join(' ');
-      const hit = prefixCounts.get(display.toLowerCase());
+      const hit = prefixCounts.get(`${partyKey}::${display.toLowerCase()}`);
       if (hit && hit.count >= 2) {
         bestDisplay = display;
         bestLen = len;
@@ -749,6 +751,133 @@ export async function parseProductionMatrixFile(file: File): Promise<ParsedMatri
   }
 
   return refineArticleGroupsByCommonPrefix(parsed);
+}
+
+interface PdfMatrixTable {
+  partyName?: string;
+  poNumber?: string;
+  articleName?: string;
+  color?: string;
+  sizes?: string[];
+  requiredQty?: number[];
+  bills?: Array<{
+    srNo?: number;
+    billNo?: string;
+    dispatchDate?: string;
+    qtyBySize?: number[];
+    rowTotal?: number;
+    notes?: string;
+  }>;
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Could not read the selected PDF.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+export async function parseProductionMatrixPdf(file: File): Promise<ParsedMatrixSheet[]> {
+  if (file.size > 10 * 1024 * 1024) {
+    throw new Error('PDF is too large. Keep dispatch sheet PDFs under 10 MB.');
+  }
+  const dataUrl = await readFileAsDataUrl(file);
+  let resp: Response;
+  try {
+    resp = await fetch('/api/parse-matrix-pdf', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mimeType: 'application/pdf', data: dataUrl, fileName: file.name }),
+    });
+  } catch {
+    throw new Error('Could not reach the PDF reader. Check your connection and try again.');
+  }
+  const payload = (await resp.json().catch(() => ({}))) as {
+    tables?: PdfMatrixTable[];
+    error?: string;
+  };
+  if (!resp.ok) {
+    throw new Error(payload.error || 'Could not read this PDF.');
+  }
+  const tables = Array.isArray(payload.tables) ? payload.tables : [];
+  if (tables.length === 0) {
+    throw new Error(
+      'No PO size-matrix tables were detected in this PDF. Make sure each table has Size columns and dispatch rows.',
+    );
+  }
+
+  const fallbackParty = derivePartyName('', file.name);
+  const parsed: ParsedMatrixSheet[] = [];
+  tables.forEach((t, idx) => {
+    const sizes = sanitizePdfSizes(Array.isArray(t.sizes) ? t.sizes : []);
+    if (sizes.length === 0) return;
+    const requiredBySize: Record<string, number> = {};
+    sizes.forEach((sz, i) => {
+      requiredBySize[sz] = Math.max(0, toNum(Array.isArray(t.requiredQty) ? t.requiredQty[i] : 0));
+    });
+    const entries = (Array.isArray(t.bills) ? t.bills : [])
+      .map((b, bi) => {
+        const qtyBySize: Record<string, number> = {};
+        sizes.forEach((sz, i) => {
+          qtyBySize[sz] = Math.max(0, toNum(Array.isArray(b.qtyBySize) ? b.qtyBySize[i] : 0));
+        });
+        const rowTotal = roundQty(sizes.reduce((sum, sz) => sum + qtyBySize[sz], 0));
+        const rawDate = normCell(b.dispatchDate);
+        return {
+          srNo: Math.max(1, Math.round(toNum(b.srNo)) || bi + 1),
+          billNo: clampStr(normCell(b.billNo), VALIDATION_BOUNDS.BILL_NO_MAX),
+          dispatchDate: /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : todayIso(),
+          qtyBySize,
+          rowTotal,
+          notes: clampStr(normCell(b.notes), VALIDATION_BOUNDS.ENTRY_NOTES_MAX),
+        };
+      })
+      .filter((e) => e.billNo.length > 0 || e.rowTotal > 0);
+
+    const partyName = clampStr(normCell(t.partyName) || fallbackParty, VALIDATION_BOUNDS.PARTY_NAME_MAX);
+    const color = clampStr(normCell(t.color), VALIDATION_BOUNDS.COLOR_MAX);
+    const poNumber = clampStr(normCell(t.poNumber), VALIDATION_BOUNDS.PO_NUMBER_MAX);
+    const articleName = clampStr(normCell(t.articleName), VALIDATION_BOUNDS.ITEM_NAME_MAX);
+    const warnings: string[] = [];
+    if (!color) warnings.push('Color not detected in PDF — please enter it.');
+    if (!poNumber) warnings.push('PO # not detected in PDF — please enter it.');
+
+    parsed.push({
+      id: `pdf_${idx}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      sheetName: `PDF Table ${idx + 1}`,
+      articleName,
+      color,
+      poNumber,
+      partyName,
+      sizes,
+      requiredBySize,
+      entries,
+      warnings,
+      selected: true,
+    });
+  });
+
+  if (parsed.length === 0) {
+    throw new Error('The PDF reader did not find any complete size-matrix tables.');
+  }
+  return refineArticleGroupsByCommonPrefix(parsed);
+}
+
+function sanitizePdfSizes(raw: unknown[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const s of raw) {
+    const clean = clampStr(normCell(s), VALIDATION_BOUNDS.SIZE_MAX);
+    if (!clean) continue;
+    const key = clean.toUpperCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(clean);
+    if (out.length >= 30) break;
+  }
+  return out;
 }
 
 function buildWorksheetForSheet(

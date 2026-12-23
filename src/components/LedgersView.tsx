@@ -130,7 +130,7 @@ export const PurchaseOrdersLedger: React.FC<LedgerProps> = ({
             {section === 'dispatches'
               ? 'Standalone dispatch bills and scanned GST invoices grouped by Bill No. — kept separate from PO targets.'
               : section === 'sheets'
-                ? 'PO Size-Matrix trackers organized as Party → Article → Color with Required, Sent, Balance, and Excel export.'
+                ? 'PO Size-Matrix trackers organized as Party → separate PO → Color, with Required, Sent, Balance, and Excel export.'
                 : 'Expand any PO to inspect dated dispatches, quantities gone by now, and exact remaining balance.'}
           </p>
         </div>
