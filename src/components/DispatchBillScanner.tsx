@@ -195,8 +195,8 @@ export const DispatchBillScanner: React.FC<Props> = ({
       setError('Upload a JPG, PNG, WebP, HEIC image or PDF invoice.');
       return;
     }
-    if (file.size > 10 * 1024 * 1024) {
-      setError('File is too large. Keep invoice photos/PDFs under 10 MB.');
+    if (file.size > 3 * 1024 * 1024) {
+      setError('File is too large. Keep invoice photos/PDFs under 3 MB.');
       return;
     }
 

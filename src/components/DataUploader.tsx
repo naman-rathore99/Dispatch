@@ -64,7 +64,7 @@ const KIND_TABS: { id: UploadTab; label: string; desc: string }[] = [
   {
     id: 'matrix',
     label: 'Dispatch Size Sheets',
-    desc: 'Upload Party dispatch sheets (.xlsx / .csv / .pdf) organized as Party → PO → Color. Auto-detects stacked and side-by-side PO tables.',
+    desc: 'Upload Party dispatch sheets (.xlsx / .xls / .csv / .ods / .pdf) organized as Party → PO → Color. Auto-detects stacked and side-by-side PO tables.',
   },
   {
     id: 'stock',
@@ -123,22 +123,35 @@ export const DataUploader: React.FC<Props> = ({
     if (targetTab === 'scan') return;
     const ext = file.name.toLowerCase().split('.').pop() || '';
     const isPdf = ext === 'pdf' || file.type === 'application/pdf';
-    if (isPdf) {
-      if (targetTab !== 'matrix') {
-        setError('PDF upload is supported in Dispatch Size Sheets and Scan Dispatch Bill. Use Excel or CSV for this import.');
-        return;
-      }
-    } else if (!['xlsx', 'xls', 'xlsm', 'xlsb', 'ods', 'csv'].includes(ext)) {
-      setError('Unsupported file format. Upload Excel (.xlsx, .xls, .xlsm, .xlsb), CSV (.csv), or a PDF in Dispatch Size Sheets.');
+    const isSpreadsheet = ['xlsx', 'xls', 'xlsm', 'xlsb', 'ods', 'csv'].includes(ext);
+    if (!isPdf && !isSpreadsheet) {
+      setError(
+        'Unsupported file format. Upload Excel (.xlsx, .xls, .xlsm, .xlsb, .ods), CSV (.csv), or PDF.',
+      );
       return;
     }
-    if (targetTab === 'matrix' && file.size > 10 * 1024 * 1024) {
-      setError('File is too large. Keep dispatch sheet uploads under 10 MB.');
-      return;
+    // PDFs are always handled by the Dispatch Size Sheets matrix reader (Google Gemini),
+    // even when dropped while another import tab is open.
+    const effectiveTab: UploadTab = isPdf ? 'matrix' : targetTab;
+    if (effectiveTab !== tab) {
+      setTab(effectiveTab);
+      setParsed(null);
+      setMapping({});
+    }
+    if (effectiveTab === 'matrix') {
+      const maxBytes = isPdf ? 3 * 1024 * 1024 : 10 * 1024 * 1024;
+      if (file.size > maxBytes) {
+        setError(
+          isPdf
+            ? 'PDF is too large. Keep PDF uploads under 3 MB (or use Excel/CSV).'
+            : 'File is too large. Keep dispatch sheet uploads under 10 MB.',
+        );
+        return;
+      }
     }
     setLoadingFile(true);
     try {
-      if (targetTab === 'matrix') {
+      if (effectiveTab === 'matrix') {
         const sheets = isPdf
           ? await parseProductionMatrixPdf(file)
           : await parseProductionMatrixFile(file);
@@ -150,8 +163,8 @@ export const DataUploader: React.FC<Props> = ({
         setRawFile(file);
         setParsed(wb);
         setMatrixSheets([]);
-        setMapping(autoMapColumns(targetTab, wb.headers));
-        if (targetTab === 'stock') {
+        setMapping(autoMapColumns(effectiveTab as ImportKind, wb.headers));
+        if (effectiveTab === 'stock') {
           const lowerName = file.name.toLowerCase();
           if (
             lowerName.includes('myntra') ||
@@ -584,7 +597,7 @@ export const DataUploader: React.FC<Props> = ({
           <input
             ref={inputRef}
             type="file"
-            accept={tab === 'matrix' ? '.xlsx,.xls,.csv,.pdf' : '.xlsx,.xls,.xlsm,.xlsb,.ods,.csv'}
+            accept='.xlsx,.xls,.xlsm,.xlsb,.ods,.csv,.pdf'
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0];
@@ -603,8 +616,8 @@ export const DataUploader: React.FC<Props> = ({
           </p>
           <p className="text-xs text-slate-500 mt-1">
             {tab === 'matrix'
-              ? 'Supports .xlsx, .xls, .csv, and .pdf matching your Party / Color / PO # / Size / Bill No. / Dispatch Date layout (single or multi-tab workbooks, or PDF).'
-              : 'Supports .xlsx, .xls, and .csv (up to 1,000 rows per upload). Auto-detects sellerSkuCode, inventoryCount, blockedOrderCount, and Roadster/Based items.'}
+              ? 'Supports .xlsx, .xls, .xlsm, .xlsb, .ods, .csv, and .pdf matching your Party / Color / PO # / Size / Bill No. / Dispatch Date layout.'
+              : 'Supports .xlsx, .xls, .xlsm, .xlsb, .ods, and .csv (up to 1,000 rows per upload). PDFs open in Dispatch Size Sheets automatically.'}
           </p>
         </div>
       )}

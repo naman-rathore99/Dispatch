@@ -28,6 +28,31 @@ const ai = new GoogleGenAI({
   httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
 });
 
+const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-helium'] as const;
+
+async function createGeminiInteraction(params: Record<string, unknown>): Promise<{ output_text?: string }> {
+  let lastErr: unknown = new Error('No Gemini model available.');
+  for (const model of GEMINI_MODELS) {
+    try {
+      const request = { ...params, model } as unknown as Parameters<typeof ai.interactions.create>[0];
+      const result = await ai.interactions.create(request);
+      return result as unknown as { output_text?: string };
+    } catch (err) {
+      lastErr = err;
+      const status = (err as { status?: number })?.status;
+      const msg = err instanceof Error ? err.message : '';
+      const retryable =
+        status === 404 ||
+        status === 429 ||
+        status === 503 ||
+        /high demand|no longer available|not found|RESOURCE_EXHAUSTED|UNAVAILABLE/i.test(msg);
+      if (!retryable) throw err;
+      console.warn(`Gemini model ${model} unavailable (${status || 'error'}); trying next model.`);
+    }
+  }
+  throw lastErr;
+}
+
 interface ScannedSizeQty {
   size: string;
   qty: number;
@@ -299,8 +324,7 @@ app.post('/api/scan-dispatch', async (req: Request, res: Response) => {
     : { type: 'image' as const, mime_type: mimeType, data };
 
   try {
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
+    const interaction = await createGeminiInteraction({
       store: false,
       system_instruction:
         'You are a precise Indian factory dispatch & GST tax invoice reader. Extract every field accurately from the image or PDF. Match sizes strictly positionally to the quantities directly underneath them (e.g., "Size: 4 5 6 7 8" over "Qty: 331 551 523 390 300" means 4->331, 5->551, 6->523, 7->390, 8->300). Convert 2-digit dates like "22-Dec-26" or "22-12-2026" to YYYY-MM-DD ("2026-12-22"). Never invent missing numbers; use 0 or empty string when absent.',
@@ -381,8 +405,7 @@ app.post('/api/parse-matrix-pdf', async (req: Request, res: Response) => {
   }
 
   try {
-    const interaction = await ai.interactions.create({
-      model: 'gemini-helium',
+    const interaction = await createGeminiInteraction({
       store: false,
       system_instruction:
         'You are a precise reader of factory dispatch size-matrix sheets. Read the PDF into separate PO tables without merging distinct companies, POs, colors, or articles. Side-by-side tables share a horizontal band and must be extracted as separate tables. Stacked tables (one below another) are also separate tables. For each table, read the title line to split Article and Color, and read the PO number/label printed on the right side of that same table. Never borrow a PO number or company from another table. Read sizes left-to-right from the size row, the Required row immediately below it, and each bill row. Align every quantity array exactly to the sizes array. Normalize dates like "10-10-2026" or "10/10/26" to YYYY-MM-DD; use today only if a row has no date and leave empty string if uncertain. Skip empty placeholder rows that have no bill number and zero quantities. Ignore Balance / Actual Balance summary rows. Keep numbers exact.',
@@ -518,7 +541,11 @@ async function startServer() {
   });
 }
 
-startServer().catch((err) => {
-  console.error('Failed to start server:', err);
-  process.exit(1);
-});
+export { app };
+
+if (!process.env.VERCEL) {
+  startServer().catch((err) => {
+    console.error('Failed to start server:', err);
+    process.exit(1);
+  });
+}

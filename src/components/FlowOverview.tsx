@@ -76,7 +76,14 @@ interface FlowRow {
   variantType?: ItemVariantType;
   partnerSkus?: string[];
   sellerSkuCode?: string;
-  groupItems?: Array<{ id: string; label: string; qty: number }>;
+  groupItems?: Array<{
+    id: string;
+    label: string;
+    qty: number;
+    sent?: number;
+    left?: number;
+    sub?: string;
+  }>;
   dispatchMeta?: {
     totalText?: string;
     taxText?: string;
@@ -368,51 +375,71 @@ export const FlowOverview: React.FC<Props> = ({
       });
     }
 
-    // Group dispatch-only sheets by PO/Bill number + party so multi-item bills appear as one card
+    // Group sheets by Party + PO so each party and separate PO stays one clear card
+    const regularGroups = new Map<string, ProductionSheet[]>();
     const dispatchGroups = new Map<string, ProductionSheet[]>();
-    const regularSheets: ProductionSheet[] = [];
 
     for (const s of productionSheets) {
-      if (isDispatchOnlySheet(s)) {
-        const key = dispatchGroupKey(s.poNumber, s.partyName);
-        const existing = dispatchGroups.get(key) || [];
-        existing.push(s);
-        dispatchGroups.set(key, existing);
-      } else {
-        regularSheets.push(s);
-      }
+      const key = dispatchGroupKey(s.poNumber, s.partyName);
+      const bucket = isDispatchOnlySheet(s) ? dispatchGroups : regularGroups;
+      const existing = bucket.get(key) || [];
+      existing.push(s);
+      bucket.set(key, existing);
     }
 
-    // Add regular PO sheets
-    for (const s of regularSheets) {
-      const pct =
-        s.requiredTotal > 0
-          ? Math.min(100, Math.round((s.dispatchedTotal / s.requiredTotal) * 100))
-          : null;
-      const isDone = s.status === 'completed' || (s.requiredTotal > 0 && s.pendingBalance <= 0);
-      const hasExtra = s.extraTotal > 0;
-      const articleLabel = (s.articleName || '').trim();
-      const partyLabel = (s.partyName || '').trim() || 'Unassigned Party';
-      const titleCode = articleLabel ? `${articleLabel} · ${s.color}` : s.color;
+    // Add grouped regular PO sheets (Party -> separate PO with every color listed inside)
+    for (const [groupKey, group] of regularGroups) {
+      const first = group[0];
+      const partyLabel = (first.partyName || '').trim() || 'Unassigned Party';
+      const poRaw = first.poNumber.trim();
+      const poDisplay = /^(\d|po[\s#-])/i.test(poRaw)
+        ? `PO ${poRaw.replace(/^po[\s#-]+/i, '')}`
+        : poRaw || 'No PO';
+      const required = Math.round(group.reduce((sum, s) => sum + s.requiredTotal, 0) * 1000) / 1000;
+      const dispatched = Math.round(group.reduce((sum, s) => sum + s.dispatchedTotal, 0) * 1000) / 1000;
+      const pending = Math.round(group.reduce((sum, s) => sum + s.pendingBalance, 0) * 1000) / 1000;
+      const extra = Math.round(group.reduce((sum, s) => sum + (s.extraTotal || 0), 0) * 1000) / 1000;
+      const totalEntries = group.reduce((sum, s) => sum + s.entryCount, 0);
+      const pct = required > 0 ? Math.min(100, Math.round((dispatched / required) * 100)) : null;
+      const isDone = group.every(
+        (s) => s.status === 'completed' || (s.requiredTotal > 0 && s.pendingBalance <= 0),
+      );
+      const hasExtra = extra > 0;
+      const firstArticle = (first.articleName || '').trim();
+      const sku =
+        group.length === 1
+          ? firstArticle
+            ? `${firstArticle} · ${first.color}`
+            : first.color
+          : `${group.length} items`;
+      const groupItems = group.map((s) => {
+        const art = (s.articleName || '').trim();
+        return {
+          id: s.id,
+          label: art ? `${art} · ${s.color}` : s.color,
+          qty: s.requiredTotal,
+          sent: s.dispatchedTotal,
+          left: s.pendingBalance,
+          sub: `${s.entryCount} ${s.entryCount === 1 ? 'bill' : 'bills'}`,
+        };
+      });
       rows.push({
-        key: `sheet:${s.id}`,
+        key: `sheetgroup:${groupKey}`,
         stage: 'sheets',
         stageLabel: 'PO Size Sheets',
         entityType: 'sheet',
-        entityId: s.id,
-        sku: titleCode,
+        entityId: first.id,
+        sku,
         name: partyLabel,
-        refCode: /^(\d|po[\s#-])/i.test(s.poNumber.trim())
-          ? `PO ${s.poNumber.trim().replace(/^po[\s#-]+/i, '')}`
-          : s.poNumber.trim(),
-        secondary: `${s.entryCount} ${s.entryCount === 1 ? 'bill' : 'bills'}`,
-        totalQty: s.requiredTotal,
-        doneQty: s.dispatchedTotal,
-        leftQty: s.pendingBalance,
+        refCode: poDisplay,
+        secondary: `${group.length} ${group.length === 1 ? 'color' : 'colors'} · ${totalEntries} ${totalEntries === 1 ? 'bill' : 'bills'}`,
+        totalQty: required,
+        doneQty: dispatched,
+        leftQty: pending,
         unit: 'PRS',
         progressPct: pct,
         statusLabel: hasExtra
-          ? `Extra -${formatNum(s.extraTotal)}`
+          ? `Extra -${formatNum(extra)}`
           : isDone
             ? 'Completed'
             : 'Active',
@@ -422,7 +449,8 @@ export const FlowOverview: React.FC<Props> = ({
         isDone,
         isActive: !isDone,
         dateStr: '',
-        sortQty: s.dispatchedTotal,
+        sortQty: dispatched,
+        groupItems,
       });
     }
 
@@ -992,9 +1020,13 @@ export const FlowOverview: React.FC<Props> = ({
                           ? items.length === 1
                             ? 'bill'
                             : 'bills'
-                          : items.length === 1
-                            ? 'SKU'
-                            : 'SKUs'}
+                          : stage === 'sheets'
+                            ? items.length === 1
+                              ? 'PO'
+                              : 'POs'
+                            : items.length === 1
+                              ? 'SKU'
+                              : 'SKUs'}
                       </span>
                     </div>
 
@@ -1016,6 +1048,7 @@ export const FlowOverview: React.FC<Props> = ({
                               onSelectEntity({ type: row.entityType, id: row.entityId });
                             }
                           }}
+                          onSelectItem={(id) => onOpenProductionSheet?.(id)}
                         />
                       ))}
                     </div>
@@ -1080,6 +1113,11 @@ export const FlowOverview: React.FC<Props> = ({
                               <span className="font-mono text-slate-400"> · ↔ {row.partnerSkus.join(', ')}</span>
                             )}
                           </div>
+                          {row.stage === 'sheets' && row.groupItems && row.groupItems.length > 0 && (
+                            <div className="text-[10px] text-slate-500 mt-0.5 truncate">
+                              {row.groupItems.map((it) => it.label).join(' · ')}
+                            </div>
+                          )}
                         </td>
                         <td className="px-4 py-2.5 font-mono text-xs text-slate-600 whitespace-nowrap">
                           {row.refCode}
@@ -1116,19 +1154,107 @@ interface CardProps {
   row: FlowRow;
   selected: boolean;
   onSelect: () => void;
+  onSelectItem?: (id: string) => void;
 }
 
-const FlowCard: React.FC<CardProps> = ({ row, selected, onSelect }) => {
+const FlowCard: React.FC<CardProps> = ({ row, selected, onSelect, onSelectItem }) => {
+  const openOnKey = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      onSelect();
+    }
+  };
   return (
-    <button
-      type="button"
+    <div
+      role="button"
+      tabIndex={0}
       onClick={onSelect}
+      onKeyDown={openOnKey}
       className={`w-full min-w-0 overflow-hidden text-left p-3.5 rounded-md border transition-colors cursor-pointer space-y-2.5 ${
         selected
           ? 'bg-blue-50/60 border-[#1D4ED8]'
           : 'bg-white border-slate-200 hover:border-slate-300 hover:bg-slate-50/60'
       }`}
     >
+      {row.stage === 'sheets' ? (
+        <>
+          {/* Party + PO Group Header */}
+          <div className="flex items-start justify-between gap-2 min-w-0">
+            <div className="min-w-0 flex-1">
+              <div className="font-display text-sm font-bold text-slate-900 truncate">{row.name}</div>
+              <div className="text-[11px] text-slate-500 truncate mt-0.5">{row.secondary}</div>
+            </div>
+            <span className={`text-[11px] font-medium whitespace-nowrap shrink-0 ${TONE_TEXT[row.statusTone]}`}>
+              {row.statusLabel}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center px-2 py-0.5 rounded bg-[#FEF08A] border border-amber-300 font-mono text-[11px] font-bold text-slate-900">
+              {row.refCode}
+            </span>
+            {row.progressPct !== null && (
+              <div className="flex-1 min-w-[60px] h-1.5 bg-slate-100 rounded overflow-hidden">
+                <div
+                  className={`h-full ${TONE_BAR[row.statusTone]}`}
+                  style={{ width: `${Math.max(4, Math.min(100, row.progressPct))}%` }}
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Individual Colors / Items inside this PO — click one to open its full sheet */}
+          {row.groupItems && row.groupItems.length > 0 && (
+            <div className="border-t border-slate-100 pt-2 space-y-1.5">
+              {row.groupItems.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (onSelectItem) onSelectItem(item.id);
+                    else onSelect();
+                  }}
+                  className="w-full text-left rounded-md px-2 py-1.5 border border-slate-100 bg-slate-50/60 hover:border-blue-200 hover:bg-blue-50/50 transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center justify-between gap-2 min-w-0">
+                    <span className="text-[11px] font-semibold text-slate-800 truncate">{item.label}</span>
+                    {item.sub && (
+                      <span className="text-[10px] text-slate-400 shrink-0 font-mono">{item.sub}</span>
+                    )}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[10px] font-mono tabular-nums text-slate-500 mt-0.5">
+                    <span>Req <strong className="text-slate-800">{formatNum(item.qty)}</strong></span>
+                    <span>Sent <strong className="text-emerald-700">{formatNum(item.sent ?? 0)}</strong></span>
+                    <span>Bal <strong className="text-[#1D4ED8]">{formatNum(item.left ?? 0)}</strong></span>
+                  </div>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Group Totals */}
+          <div className="grid grid-cols-3 gap-2 pt-1 border-t border-slate-100 text-[11px]">
+            <div className="min-w-0">
+              <div className="text-[10px] text-slate-400">Total Req</div>
+              <div className="font-mono font-semibold text-slate-800 tabular-nums truncate">{formatNum(row.totalQty)}</div>
+            </div>
+            <div className="min-w-0">
+              <div className="text-[10px] text-slate-400">Total Sent</div>
+              <div className="font-mono font-semibold text-emerald-700 tabular-nums truncate">{formatNum(row.doneQty)}</div>
+            </div>
+            <div className="text-right min-w-0">
+              <div className="text-[10px] text-slate-400">Total Bal</div>
+              <div className="font-mono font-bold text-[#1D4ED8] tabular-nums truncate">{formatNum(row.leftQty)}</div>
+            </div>
+          </div>
+          <div className="text-[10px] font-medium text-[#1D4ED8]">
+            Click a color to open its full size sheet →
+          </div>
+        </>
+      ) : (
+        <>
       {/* Primary Identifier: sellerSkuCode */}
       <div className="flex items-start justify-between gap-2 min-w-0">
         <div className="min-w-0 flex-1">
@@ -1248,18 +1374,18 @@ const FlowCard: React.FC<CardProps> = ({ row, selected, onSelect }) => {
               </div>
             )}
           </>
-        ) : row.stage === 'pos' || row.stage === 'sheets' ? (
+        ) : row.stage === 'pos' ? (
           <>
             <div className="min-w-0">
-              <div className="text-[10px] text-slate-400">{row.stage === 'sheets' ? 'Req' : 'Ordered'}</div>
+              <div className="text-[10px] text-slate-400">Ordered</div>
               <div className="font-mono font-semibold text-slate-800 tabular-nums truncate">{formatNum(row.totalQty)}</div>
             </div>
             <div className="min-w-0">
-              <div className="text-[10px] text-slate-400">{row.stage === 'sheets' ? 'Sent' : 'Gone'}</div>
+              <div className="text-[10px] text-slate-400">Gone</div>
               <div className="font-mono font-semibold text-emerald-700 tabular-nums truncate">{formatNum(row.doneQty)}</div>
             </div>
             <div className="text-right min-w-0">
-              <div className="text-[10px] text-slate-400">{row.stage === 'sheets' ? 'Bal' : 'Left'}</div>
+              <div className="text-[10px] text-slate-400">Left</div>
               <div className="font-mono font-bold text-[#1D4ED8] tabular-nums truncate">{formatNum(row.leftQty)}</div>
             </div>
           </>
@@ -1303,6 +1429,8 @@ const FlowCard: React.FC<CardProps> = ({ row, selected, onSelect }) => {
         <span className="font-mono truncate">{row.refCode}</span>
         <span className="truncate shrink-0 max-w-[50%]">{row.dateStr || row.secondary}</span>
       </div>
-    </button>
+        </>
+      )}
+    </div>
   );
 };

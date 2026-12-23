@@ -632,7 +632,9 @@ export const ProductionMatrixPanel: React.FC<Props> = ({
                       : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-slate-400'
                   }`}
                 >
-                  <span>{sib.color}</span>
+                  <span className="truncate">
+                    {(sib.articleName || '').trim() ? `${(sib.articleName || '').trim()} · ${sib.color}` : sib.color}
+                  </span>
                   <span
                     className={`font-mono text-[10px] px-1 rounded ${
                       isCur ? 'bg-[#FEF08A] text-slate-900 font-bold' : 'bg-[#FEF9C3] text-slate-800'
@@ -1097,7 +1099,7 @@ export const ProductionMatrixPanel: React.FC<Props> = ({
             No PO Size-Matrix Sheets yet
           </div>
           <p className="text-xs text-slate-600 max-w-md mx-auto leading-relaxed">
-            Upload your Party dispatch sheets (`.xlsx`, `.csv`, or `.pdf`) through <strong>Upload Data</strong>. Sheets are kept as <strong>Party → separate PO → Color</strong> so every company and PO stays distinct.
+            Upload your Party dispatch sheets (`.xlsx`, `.xls`, `.csv`, `.ods`, or `.pdf`) through <strong>Upload Data</strong>. Sheets are kept as <strong>Party → separate PO → Color</strong> so every company and PO stays distinct. Click any PO or color on the home board to open its full size sheet.
           </p>
           {!readOnly && (
             <div className="flex flex-wrap items-center justify-center gap-2 pt-1">

@@ -780,8 +780,8 @@ function readFileAsDataUrl(file: File): Promise<string> {
 }
 
 export async function parseProductionMatrixPdf(file: File): Promise<ParsedMatrixSheet[]> {
-  if (file.size > 10 * 1024 * 1024) {
-    throw new Error('PDF is too large. Keep dispatch sheet PDFs under 10 MB.');
+  if (file.size > 3 * 1024 * 1024) {
+    throw new Error('PDF is too large. Keep dispatch sheet PDFs under 3 MB (or upload Excel/CSV).');
   }
   const dataUrl = await readFileAsDataUrl(file);
   let resp: Response;
