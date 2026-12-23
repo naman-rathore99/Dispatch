@@ -25,6 +25,15 @@ export interface ParsedMatrixSheet {
     qtyBySize: Record<string, number>;
     rowTotal: number;
     notes: string;
+    // Extended fields for non-size_matrix tables
+    itemName?: string;
+    design?: string;
+    billColor?: string;
+    hsnCode?: string;
+    qty?: number;
+    unit?: string;
+    rate?: number;
+    amount?: number;
   }>;
   warnings: string[];
   selected: boolean;
@@ -754,6 +763,7 @@ export async function parseProductionMatrixFile(file: File): Promise<ParsedMatri
 }
 
 interface PdfMatrixTable {
+  tableType?: 'size_matrix' | 'dispatch_bill' | 'stock_report' | 'purchase_order' | 'other';
   partyName?: string;
   poNumber?: string;
   articleName?: string;
@@ -767,6 +777,14 @@ interface PdfMatrixTable {
     qtyBySize?: number[];
     rowTotal?: number;
     notes?: string;
+    itemName?: string;
+    design?: string;
+    color?: string;
+    hsnCode?: string;
+    qty?: number;
+    unit?: string;
+    rate?: number;
+    amount?: number;
   }>;
 }
 
@@ -804,7 +822,7 @@ export async function parseProductionMatrixPdf(file: File): Promise<ParsedMatrix
   const tables = Array.isArray(payload.tables) ? payload.tables : [];
   if (tables.length === 0) {
     throw new Error(
-      'No PO size-matrix tables were detected in this PDF. Make sure each table has Size columns and dispatch rows.',
+      'No tables were detected in this PDF. Make sure the PDF contains tabular data with column headers and data rows.',
     );
   }
 
@@ -812,7 +830,11 @@ export async function parseProductionMatrixPdf(file: File): Promise<ParsedMatrix
   const parsed: ParsedMatrixSheet[] = [];
   tables.forEach((t, idx) => {
     const sizes = sanitizePdfSizes(Array.isArray(t.sizes) ? t.sizes : []);
-    if (sizes.length === 0) return;
+    // Accept tables even without size columns (e.g., dispatch bills, stock reports)
+    // But we need some data to create a sheet
+    const hasSizes = sizes.length > 0;
+    const hasBills = Array.isArray(t.bills) && t.bills.length > 0;
+    if (!hasSizes && !hasBills) return;
     const requiredBySize: Record<string, number> = {};
     sizes.forEach((sz, i) => {
       requiredBySize[sz] = Math.max(0, toNum(Array.isArray(t.requiredQty) ? t.requiredQty[i] : 0));
@@ -841,8 +863,48 @@ export async function parseProductionMatrixPdf(file: File): Promise<ParsedMatrix
     const poNumber = clampStr(normCell(t.poNumber), VALIDATION_BOUNDS.PO_NUMBER_MAX);
     const articleName = clampStr(normCell(t.articleName), VALIDATION_BOUNDS.ITEM_NAME_MAX);
     const warnings: string[] = [];
-    if (!color) warnings.push('Color not detected in PDF — please enter it.');
-    if (!poNumber) warnings.push('PO # not detected in PDF — please enter it.');
+
+    // For size_matrix tables, require sizes, color, poNumber
+    if (t.tableType === 'size_matrix' || t.tableType === undefined) {
+      if (!color) warnings.push('Color not detected in PDF — please enter it.');
+      if (!poNumber) warnings.push('PO # not detected in PDF — please enter it.');
+      if (sizes.length === 0) warnings.push('Size columns not detected — please verify.');
+    }
+
+    // Build entries - use bills array, but for non-size_matrix tables, bills may have different fields
+    const processedEntries = (Array.isArray(t.bills) ? t.bills : []).map((b, bi) => {
+      const qtyBySize: Record<string, number> = {};
+      if (hasSizes) {
+        sizes.forEach((sz, i) => {
+          qtyBySize[sz] = Math.max(0, toNum(Array.isArray(b.qtyBySize) ? b.qtyBySize[i] : 0));
+        });
+      }
+      const rowTotal = hasSizes
+        ? roundQty(sizes.reduce((sum, sz) => sum + qtyBySize[sz], 0))
+        : Math.max(0, toNum(b.qty) || 0);
+
+      const rawDate = normCell(b.dispatchDate);
+      return {
+        srNo: Math.max(1, Math.round(toNum(b.srNo)) || bi + 1),
+        billNo: clampStr(normCell(b.billNo), VALIDATION_BOUNDS.BILL_NO_MAX),
+        dispatchDate: /^\d{4}-\d{2}-\d{2}$/.test(rawDate) ? rawDate : todayIso(),
+        qtyBySize,
+        rowTotal,
+        notes: clampStr(normCell(b.notes), VALIDATION_BOUNDS.ENTRY_NOTES_MAX),
+        // Extended fields for non-size_matrix tables
+        itemName: b.itemName ? clampStr(normCell(b.itemName), VALIDATION_BOUNDS.ITEM_NAME_MAX) : undefined,
+        design: b.design ? clampStr(normCell(b.design), 80) : undefined,
+        billColor: b.color ? clampStr(normCell(b.color), VALIDATION_BOUNDS.COLOR_MAX) : undefined,
+        hsnCode: b.hsnCode ? clampStr(normCell(b.hsnCode), 20) : undefined,
+        qty: Math.max(0, toNum(b.qty) || 0),
+        unit: b.unit ? clampStr(normCell(b.unit), 16) : undefined,
+        rate: Math.max(0, toNum(b.rate) || 0),
+        amount: Math.max(0, toNum(b.amount) || 0),
+      };
+    }).filter((e) => {
+      // Keep if has bill number, row total, or qty
+      return e.billNo.length > 0 || e.rowTotal > 0 || e.qty > 0;
+    });
 
     parsed.push({
       id: `pdf_${idx}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
@@ -853,7 +915,7 @@ export async function parseProductionMatrixPdf(file: File): Promise<ParsedMatrix
       partyName,
       sizes,
       requiredBySize,
-      entries,
+      entries: processedEntries,
       warnings,
       selected: true,
     });
