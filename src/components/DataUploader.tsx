@@ -29,6 +29,8 @@ import {
   buildDispatchPreview,
   buildPOPreview,
   buildStockPreview,
+  convertPdfDispatchToWorkbook,
+  convertPdfPOToWorkbook,
   downloadTemplate,
   parseUploadFile,
   type ImportKind,
@@ -153,11 +155,29 @@ export const DataUploader: React.FC<Props> = ({
         setMatrixSheets(sheets);
         setParsed(null);
       } else {
-        const wb = await parseUploadFile(file, sheetName);
-        setRawFile(file);
-        setParsed(wb);
-        setMatrixSheets([]);
-        setMapping(autoMapColumns(effectiveTab as ImportKind, wb.headers));
+        if (isPdf) {
+          const sheets = await parseProductionMatrixPdf(file);
+          setRawFile(file);
+          setMatrixSheets(sheets);
+          if (effectiveTab === 'pos') {
+            const workbook = convertPdfPOToWorkbook(sheets, file.name);
+            setParsed(workbook);
+            setMapping(autoMapColumns('pos', workbook.headers));
+          } else if (effectiveTab === 'dispatches') {
+            // For dispatches, convert PDF sheets to workbook format with dispatch-specific columns
+            const workbook = convertPdfDispatchToWorkbook(sheets, file.name);
+            setParsed(workbook);
+            setMapping(autoMapColumns('dispatches', workbook.headers));
+          } else {
+            setParsed(null);
+          }
+        } else {
+          const wb = await parseUploadFile(file, sheetName);
+          setRawFile(file);
+          setParsed(wb);
+          setMatrixSheets([]);
+          setMapping(autoMapColumns(effectiveTab as ImportKind, wb.headers));
+        }
         if (effectiveTab === 'stock') {
           const lowerName = file.name.toLowerCase();
           if (

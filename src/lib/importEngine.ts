@@ -207,6 +207,100 @@ export async function parseUploadFile(file: File, sheetName?: string): Promise<P
   };
 }
 
+export function convertPdfPOToWorkbook(
+  sheets: import('../lib/productionMatrixExcel').ParsedMatrixSheet[],
+  fileName: string
+): ParsedWorkbook {
+  const rows: Record<string, unknown>[] = [];
+  for (const sheet of sheets) {
+    if (sheet.articleName && sheet.color) {
+      // Check if this sheet has orderLines (purchase_order table type)
+      // The entries in ParsedMatrixSheet from PDF contain extended fields for purchase_order
+      const hasOrderData = sheet.entries.some(e => e.itemName || e.design || e.qty > 0);
+      if (hasOrderData) {
+        for (const entry of sheet.entries) {
+          if (entry.itemName || entry.design || entry.qty > 0) {
+            rows.push({
+              'PO Number': sheet.poNumber,
+              'Customer / Party': sheet.partyName,
+              SKU: entry.design || entry.itemName || sheet.articleName,
+              'Item Name': entry.itemName || entry.design || sheet.articleName,
+              'Ordered Qty': entry.qty || entry.rowTotal,
+              'Dispatched Qty': 0,
+              Unit: entry.unit || 'pcs',
+              'Order Date': todayIso(),
+              'Due Date': todayIso(),
+              Notes: entry.notes || `From PDF: ${sheet.sheetName}`,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  const headers = [
+    'PO Number',
+    'Customer / Party',
+    'SKU',
+    'Item Name',
+    'Ordered Qty',
+    'Dispatched Qty',
+    'Unit',
+    'Order Date',
+    'Due Date',
+    'Notes',
+  ];
+
+  return {
+    fileName,
+    sheetNames: ['PDF Purchase Orders'],
+    activeSheet: 'PDF Purchase Orders',
+    headers,
+    rows: rows.slice(0, 1000),
+  };
+}
+
+export function convertPdfDispatchToWorkbook(
+  sheets: import('../lib/productionMatrixExcel').ParsedMatrixSheet[],
+  fileName: string
+): ParsedWorkbook {
+  const rows: Record<string, unknown>[] = [];
+  for (const sheet of sheets) {
+    // For dispatch sheets, we use the entries which contain bill data
+    for (const entry of sheet.entries) {
+      if (entry.billNo || entry.rowTotal > 0 || entry.qty > 0) {
+        rows.push({
+          'PO Number': sheet.poNumber,
+          'Qty Dispatched': entry.rowTotal || entry.qty,
+          'Dispatch Date': entry.dispatchDate,
+          'Source Location': '',
+          'Waybill / Ref #': entry.billNo,
+          'Why / Reason': 'Bulk Upload Dispatch',
+          Notes: entry.notes || `From PDF: ${sheet.sheetName}`,
+        });
+      }
+    }
+  }
+
+  const headers = [
+    'PO Number',
+    'Qty Dispatched',
+    'Dispatch Date',
+    'Source Location',
+    'Waybill / Ref #',
+    'Why / Reason',
+    'Notes',
+  ];
+
+  return {
+    fileName,
+    sheetNames: ['PDF Dispatches'],
+    activeSheet: 'PDF Dispatches',
+    headers,
+    rows: rows.slice(0, 1000),
+  };
+}
+
 export function downloadTemplate(kind: ImportKind, data: WorkspaceData): string {
   const wb = XLSX.utils.book_new();
   const today = todayIso();
