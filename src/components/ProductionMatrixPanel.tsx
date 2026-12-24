@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronRight,
   Download,
+  Edit3,
   FileSpreadsheet,
   Pencil,
   Plus,
@@ -164,6 +165,7 @@ export const ProductionMatrixPanel: React.FC<Props> = ({
   const [savingSheet, setSavingSheet] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [confirmDeleteSheet, setConfirmDeleteSheet] = useState(false);
+  const [confirmDeletePoKey, setConfirmDeletePoKey] = useState<string | null>(null);
 
   useEffect(() => {
     if (initialSheetId) setSelectedId(initialSheetId);
@@ -439,6 +441,39 @@ export const ProductionMatrixPanel: React.FC<Props> = ({
       setFormError(err instanceof Error ? err.message : 'Unable to save sheet.');
     } finally {
       setSavingSheet(false);
+    }
+  };
+
+  const openEditModalAtPoLevel = (po: PoBucket, partyName: string) => {
+    const presetSizes = po.sheets.length > 0 ? po.sheets[0].sizes : DEFAULT_SIZES;
+    const presetArticle = Array.from(
+      new Set(po.sheets.map((s) => (s.articleName || '').trim()).filter(Boolean)),
+    )[0];
+    openCreateModal(partyName, presetArticle, presetSizes, po.poNumber);
+    setSheetForm({
+      partyName: partyName,
+      articleName: presetArticle,
+      color: po.sheets.length > 0 ? po.sheets[0].color : '',
+      poNumber: po.poNumber,
+      sizesText: presetSizes.join(', '),
+      requiredBySize: Object.fromEntries(
+        presetSizes.map((s) => [s, po.sheets.length > 0 ? String(po.sheets[0].requiredBySize[s] || '') : '']),
+      ),
+      notes: '',
+    });
+  };
+
+  const handleDeletePo = async (po: PoBucket) => {
+    try {
+      // Delete all sheets in this PO bucket
+      for (const sheet of po.sheets) {
+        await deleteProductionSheet(sheet.id);
+      }
+      onToast(`Deleted PO ${po.poNumber} (${po.sheets.length} sheets)`);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Unable to delete PO.');
+    } finally {
+      setConfirmDeletePoKey(null);
     }
   };
 
@@ -1312,6 +1347,53 @@ export const ProductionMatrixPanel: React.FC<Props> = ({
                               ))}
                             </div>
                           )}
+                          {/* Bulk edit/delete at PO level */}
+                          <div className="mt-4 pt-4 border-t border-slate-200">
+                            {!readOnly && (
+                              <div className="flex flex-col gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => openEditModalAtPoLevel(po, party.name)}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-[#1D4ED8] text-white rounded-md hover:bg-[#1E40AF] cursor-pointer whitespace-nowrap"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                  Edit PO Sizes & Requirements
+                                </button>
+                                {confirmDeletePoKey !== po.key ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmDeletePoKey(po.key)}
+                                    className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium bg-rose-700 text-white rounded-md hover:bg-rose-800 cursor-pointer whitespace-nowrap"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    Delete PO
+                                  </button>
+                                ) : (
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeletePo(po)}
+                                      className="px-3 py-1.5 text-xs font-semibold bg-rose-700 text-white rounded-md hover:bg-rose-800 cursor-pointer whitespace-nowrap"
+                                    >
+                                      Confirm Delete
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => setConfirmDeletePoKey(null)}
+                                      className="px-2 py-1.5 text-xs text-slate-600 hover:text-slate-900 cursor-pointer"
+                                    >
+                                      Cancel
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                            {activeSheet && po.sheets.some((s) => s.id === activeSheet.id) && (
+                              <div className="mt-2 p-2 bg-slate-50 rounded text-xs text-slate-700">
+                                <strong>Active sheet:</strong> {activeSheet.color} · {activeSheet.poNumber}
+                              </div>
+                            )}
+                          </div>
                         </div>
                       );
                     })}

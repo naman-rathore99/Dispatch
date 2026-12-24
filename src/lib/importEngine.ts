@@ -1052,8 +1052,9 @@ function genId(prefix: string): string {
 }
 
 async function commitChunked(ops: Array<(batch: ReturnType<typeof writeBatch>) => void>, pathLabel: string) {
-  // Each op closure performs up to 2 Firestore writes, so 200 stays safely below Firestore's 500-write batch limit.
-  const CHUNK_OPS = 200;
+  // Each op closure performs up to 3 Firestore writes (create: item+po+timeline, update: po+timeline, dispatch: dispatch+timeline+po+item).
+  // 150 ops * 3 writes = 450, safely below Firestore's 500-write batch limit.
+  const CHUNK_OPS = 150;
   for (let i = 0; i < ops.length; i += CHUNK_OPS) {
     const batch = writeBatch(db);
     for (const apply of ops.slice(i, i + CHUNK_OPS)) {
